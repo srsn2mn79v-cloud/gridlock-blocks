@@ -31,7 +31,7 @@
     #loading.done { opacity: 0; pointer-events: none; }
     #loading h1 { margin: 0; font-size: 34px; letter-spacing: 2px; text-shadow: 0 0 18px rgba(80,160,255,.85); }
     #loadingTrack { position: relative; width: min(70vw, 420px); height: 14px; border-radius: 8px; background: rgba(255,255,255,.12); overflow: hidden; }
-    #loadingBar { height: 100%; width: 0; background: linear-gradient(90deg, #2f9bff, #7ed8ff); border-radius: 8px; transition: width .35s ease-out; }
+    #loadingBar { height: 100%; width: 100%; background: linear-gradient(90deg, #2f9bff, #7ed8ff); transform: scaleX(0); transform-origin: left center; will-change: transform; }   /* scaleX, not width: it keeps gliding while the page is busy */
     #loadingShine { position: absolute; top: 0; left: 0; width: 40%; height: 100%; background: linear-gradient(90deg, transparent, rgba(255,255,255,.45), transparent); animation: lshine 1.2s linear infinite; }
     @keyframes lshine { from { transform: translateX(-100%); } to { transform: translateX(260%); } }
     #loadingInfo { display: flex; justify-content: space-between; width: min(70vw, 420px); font-size: 13px; opacity: .85; }

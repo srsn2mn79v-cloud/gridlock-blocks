@@ -127,23 +127,23 @@ scene.add(sun.target);
 
 // Swap this for your own exported city — paste the Gridlock City Editor's
 // Export JSON in place of the object in src/cityData.js.
-await tick('Building the city streets...', 0.05);
+await tick('Building the city streets...');
 const city = buildChicago();
 
-await tick('Laying roads...', 0.45);
+await tick('Laying roads...');
 const roadsGroup = buildRoads(city);
 const structures = buildStructures(city);
 roadsGroup.add(structures.group);
 scene.add(roadsGroup);
+await tick('Paving sidewalks...');
 scene.add(buildSidewalks(city));
 
-await tick('Raising buildings...', 0.58);
+await tick('Raising buildings and trees...');
 const { group: parcelGroup, instances: parcelInstances } = buildParcels(city);
 scene.add(buildDoors(city));
 scene.add(parcelGroup);
 const waterParcels = parcelInstances.filter(p => p.type === 'water');
 
-await tick('Planting trees and lamps...', 0.7);
 const transit = buildTransit(city, loadCustom().transit); clearTransitSpots(city, transit);     // (bus stops and cab stands keep their kerb free of parked cars)
 const { group: propGroup, instances: propInstances } = buildProps(city);
 scene.add(propGroup);
@@ -341,7 +341,7 @@ function updateLampLights(car, dt = 0.016) {
 
 
 const spawn = getSpawn(city);
-await tick('Fuelling up...', 0.78);
+await tick('Shaping the terrain...');
 const car = new Car(spawn);
 scene.add(car.group);
 
@@ -349,6 +349,7 @@ scene.add(car.group);
 // does the per-wheel sampling; this just hands it the height function — see terrain.js).
 const heightAt = createGroundSampler(city);
 
+await tick('Placing signs and rivers...');
 const cuts = buildCuts(city, heightAt);
 scene.add(cuts.group);
 scene.add(buildShopBays(city, heightAt));
@@ -387,7 +388,7 @@ scene.add(ground);
 // small circular collider that's kept in sync with its position every frame, so the
 // player's car can bump against them the same way it bumps against a building or a
 // prop — see traffic.js.
-await tick('Starting traffic...', 0.84);
+await tick('Adding traffic and pedestrians...');
 const traffic = createTrafficSystem(city, scene, heightAt, 40, 800, transit);
 
 // Collision + destruction: buildings, blocking props, and AI traffic are all in this
@@ -397,7 +398,6 @@ traffic.setSink(collisionWorld);   // cars created later (when the Traffic slide
 
 // Pedestrians walk a sidewalk/crossing graph built from the same data — see
 // pedestrians.js for the two independent reasons hitting one isn't possible.
-await tick('Adding pedestrians...', 0.9);
 const pedestrians = createPedestrianSystem(city, scene, 100, 2000);
 
 // Traffic-light props don't know their own phase — each frame we look up the real
@@ -516,7 +516,7 @@ const settings = loadSettings();
 sun.shadow.mapSize.set(Number(settings.shadow) || 1024, Number(settings.shadow) || 1024); sun.castShadow = Number(settings.shadow) !== 0;
 gfx = createGraphics({ renderer, scene, camera, parcelInstances, ground, initial: { ao: settings.ao, bloom: settings.bloom, tone: settings.tone, tex: settings.tex, fx: settings.fx !== false, quality: settings.quality } });
 if (settings.rain && settings.snow) settings.snow = false;
-await tick('Setting up the world...', 0.94);
+await tick('Setting up the world...');
 const env = createEnvironment({ scene, camera, hemi, sun, ground, roadsGroup, parcelGroup, propGroup, onNight, bounds: city.bounds });
 const minimap = createMinimap(city, roadsGroup);
 const seasons = createSeasons({ propGroup, env, scene });
@@ -774,7 +774,7 @@ dayBtn.textContent = env.nightK > 0.5 ? '🌙' : '☀️';
 syncLights();
 
 // --- dashboard: speed, gear, rev bar (green low, orange mid, red over-revving) ---------------------
-await tick('Tuning the engine...', 0.97);
+await tick('Tuning the engine...');
 const drive = createDrivetrain();
 const dashStyle = document.createElement('style');
 dashStyle.textContent = `#dash { position: fixed; right: 16px; bottom: 16px; z-index: 6; width: 210px; padding: 10px 14px 12px; border-radius: 16px; background: rgba(10,14,22,.66); color: #fff; font-family: ui-monospace, monospace; pointer-events: none; backdrop-filter: blur(3px); }
@@ -1114,6 +1114,7 @@ window.__game = { hills, hillAt, bus, roadsGroup, tunnels, flight, seasons, wake
     if (arrival.radio) { const tryTune = n => { if (!radio.tuneId(arrival.radio) && n > 0) setTimeout(() => tryTune(n - 1), 700); }; tryTune(6); }
   }
 }
+await tick('Compiling shaders...');
 // Pre-compile every shader variant now, behind the loading screen. A variant that first shows up in the middle of a drive (the first crash's debris and
 // sparks, a hidden prop coming into play, a flat-shaded or double-sided material) used to be compiled right then: a visible hitch of a few hundred ms.
 try {
