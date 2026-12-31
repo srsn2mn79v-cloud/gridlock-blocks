@@ -19,6 +19,7 @@
 //   node tools/check.mjs obstacles   knocked AI cars collide with every wall, building, parapet and prop
 //   node tools/check.mjs lotgeo      shop car parks meet a street: lane, stop line and STOP sign on clear ground
 //   node tools/check.mjs outroad    the road out of town joins the city, keeps clear of the pocket worlds, tunnel mouths are open
+//   node tools/check.mjs drivers    AI drivers: road height, standing player, open bridges, crash recovery, indicators, wide right turns
 //   node tools/check.mjs stops [cars=90] [minutes=6]   stop signs: stop, take turns, keep the box clear (numbers; set STOPS_BASELINE=1 to only print)
 //   node tools/check.mjs quick      every static check (seconds)       placement / roads: sub-groups of quick
 //   node tools/check.mjs sim        the simulations (traffic, solid, rivals, races)
@@ -130,6 +131,7 @@ async function checkLamps() {
 }
 
 async function checkTraffic(cars = 40, minutes = 5) {
+  if (process.env.SEED) { let a = +process.env.SEED >>> 0; Math.random = () => { a = (a + 0x6D2B79F5) >>> 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
   if (process.env.NOHW) globalThis.__noHw = true;
   const { createTrafficSystem } = await imp('src/traffic.js');
   const { buildTransit, clearTransitSpots } = await imp('src/transit.js'); const transit = buildTransit(city); clearTransitSpots(city, transit);
@@ -1061,13 +1063,63 @@ async function checkSongs() {
   return { name: 'songs', count: SONGS.length + ' songs (' + styles.join('/') + ' per station), ' + SONGS.filter(s => !s.melody).length + ' instrumental grooves', bad };
 }
 
-const CHECKS = { congestion: checkCongestion, songs: checkSongs,  stops: checkStops,  outroad: checkOutroad, transit: checkTransit, rivals: checkRivals, sidewalks: checkSidewalks, gas: checkGas, races: checkRaces, drift: checkDrift, covered: checkCovered,  signs: checkSigns, signfacing: checkSignFacing, lamps: checkLamps, buildings: checkBuildings, traffic: () => checkTraffic(+process.argv[3] || 40, +process.argv[4] || 5), markings: checkMarkings, bridges: checkBridges, solid: checkSolid, water: checkWater, rules: checkRules, driveways: checkDriveways, smooth: checkSmooth, mesh: checkMesh, pavement: checkPavement, connected: checkConnected, lots: checkLots, doors: checkDoors, pavementgaps: checkPavementGaps, riverbanks: checkRiverBanks, bridgewalls: checkBridgeWalls, obstacles: checkObstacles, hwflow: () => checkHwFlow(+process.argv[3] || 500, +process.argv[4] || 4), lotgeo: checkLotGeo, metro: checkMetro };
+// ---- AI drivers: they drive at the height of their road, never run into a player who stands still, wait at an open bridge, get going again after a crash,
+// indicate before every change of lane on the interstate, and long vehicles do not swing across the centre line when they turn right ----------------------
+async function checkDrivers() {
+  { let a = +(process.env.SEED || 11) >>> 0; Math.random = () => { a = (a + 0x6D2B79F5) >>> 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+  const { createTrafficSystem } = await imp('src/traffic.js'); const { buildTransit, clearTransitSpots } = await imp('src/transit.js'); const { LANES } = await imp('src/hwLanes.js');
+  const transit = buildTransit(city); clearTransitSpots(city, transit);
+  const tr = createTrafficSystem(city, new THREE.Scene(), heightAt, 220, 220, transit), dt = 1 / 20, N = city.roadNodes, bad = [];
+  const E = city.roadEdges, len = e => Math.hypot(N[e.to].x - N[e.from].x, N[e.to].z - N[e.from].z), player = { x: 9999, z: 9999, y: 0, heading: 0, speed: 0, vx: 0, vz: 0 };
+  const step = (n, f) => { for (let k = 0; k < n; k++) { T += dt * 1000; tr.update(dt, player); f && f(k); } };
+  step(200);
+  // height, indicators, right turns, open bridges
+  let hN = 0, hBad = 0, lcN = 0, lcNo = 0, turnN = 0, over = 0, worst = 0; const was = new Map(), lifts = E.filter(e => e.drawbridge); let onOpen = 0, waited = 0;
+  step(20 * 150, k => {
+    if (k === 1000) lifts.forEach(e => { e.bridgeStop = true; }); if (k === 1300) lifts.forEach(e => { e.bridgeAngle = 0.6; }); if (k === 2600) lifts.forEach(e => { e.bridgeAngle = 0; e.bridgeStop = false; });
+    tr.cars.forEach(c => {
+      if (!c.active || !c.edge || c.knock || c.mesh.position.x > 9e4) return;
+      const p = c.mesh.position; if (c.planY !== undefined && !c.edge.drawbridge) { hN++; if (Math.abs(p.y - c.planY) > 0.9) { hBad++; if (bad.length < 5) bad.push(c.type + ' is ' + r1(p.y - c.planY) + ' u off the height of its road ' + c.edge.id + ' (' + (c.edge.cls || c.edge.type) + ')'); } }
+      if (c.lc && !was.get(c)) { lcN++; if (!(c.sig && c.sigT >= 1.4) && !(c.lc.T === 2.6)) lcNo++; } was.set(c, !!c.lc);
+      if (k > 1305 && k < 2600 && c.edge.drawbridge) onOpen++; if (k > 1300 && k < 2600 && c.why === 'bridge') waited++;
+      if (c.conn && c.conn.kind === 1 && !c.conn.rejoin && c.len > 6 && c.conn.next && !c.conn.next.oneWay) {            // turning right: how far does the body reach over the middle of the road it turns into?
+        const e = c.conn.next, far = e.from === c.to ? e.to : e.from, A = N[c.to], B = N[far], L = Math.hypot(B.x - A.x, B.z - A.z), ux = (B.x - A.x) / L, uz = (B.z - A.z) / L, h = c.hdg; if (c.conn.cs < c.conn.length * 0.55) return; turnN++;
+        for (const off of [-c.len / 2, 0, c.len / 2]) { const x = p.x + Math.cos(h) * off - A.x, z = p.z + Math.sin(h) * off - A.z, al = x * ux + z * uz, la = -x * uz + z * ux; if (al > 7) { const o = c.wid / 2 - la; if (o > worst) worst = o; if (o > 0.5) { over++; break; } } }
+      }
+    });
+  });
+  if (lcNo) bad.push(lcNo + ' of ' + lcN + ' changes of lane without indicating first');
+  if (onOpen) bad.push('cars on an open bridge (' + onOpen + ' samples)');
+  if (over > turnN * 0.06) bad.push('long vehicles reach over the centre line in ' + over + ' of ' + turnN + ' samples of right turns (up to ' + r1(worst) + ' u)');
+  // a player standing still, square in a lane, across it, or half on it, on all kinds of roads: nobody drives into them
+  let hits = 0, tests = 0; const roads = E.filter(e => !e.ped && !e.link && !e.throat && !e.drawbridge && len(e) > 45 && (e.structure || 'surface') === 'surface');
+  for (let q = 0; q < 24; q++) {
+    const e = q % 4 === 3 ? roads.filter(r => r.type === 'highway')[q * 7 % 60] : roads[(q * 131) % roads.length], a = N[e.from], b = N[e.to], L = len(e), ux = (b.x - a.x) / L, uz = (b.z - a.z) / L, lat = e.type === 'highway' ? LANES[q % 3] : e.width / 2 / (e.lanes || 1) * 0.5 + (q % 5) * 0.4, t = 0.6;
+    player.x = a.x + ux * L * t - uz * lat; player.z = a.z + uz * L * t + ux * lat; player.y = heightAt(player.x, player.z, (a.elevation + b.elevation) / 2 + 0.5); player.heading = Math.atan2(ux, uz) + [0, 0.6, 1.57, 0][q % 4]; tests++;
+    // traffic that comes by
+    tr.cars.slice(0, 6).forEach((c, i) => { if (c.knock || c.line) return; c.mesh.position.set(1e5, 0, 1e5); });
+    let done = false, moving = 0;
+    step(20 * 20, () => { if (done) return; tr.cars.forEach(c => { if (!c.active || c.knock || c.mesh.position.x > 9e4 || Math.abs(c.mesh.position.y - player.y) > 3) return; const fx = Math.sin(player.heading), fz = Math.cos(player.heading);
+      if (Math.hypot(c.mesh.position.x - player.x, c.mesh.position.z - player.z) < 40) moving++;
+      for (const k of c.colliders) for (const o of [-0.9, 0.9]) if (!done && c.speed > 1.2 && Math.hypot(k.x - player.x - fx * o, k.z - player.z - fz * o) < k.radius + 0.75) { hits++; done = true; if (bad.length < 12) bad.push(c.type + ' drove into a player standing still on ' + e.id + ' (' + (e.cls || e.type) + ') at ' + r1(c.speed * 4.5) + ' km/h' + (c.conn ? ' while turning' : '') + (c.lc ? ' while changing lane' : '')); } }); });
+  }
+  if (hits > 1) bad.push(hits + ' of ' + tests + ' parked players were hit');
+  // knock twenty cars about: most of them have to be on their way again within half a minute
+  player.x = player.z = 9999; const vict = tr.cars.filter(c => c.active && !c.knock && !c.line && c.edge && !c.edge.ramp && c.mesh.position.x < 9e4).slice(0, 20);
+  vict.forEach((c, i) => { const h = c.hdg || 0; c.applyImpact(Math.cos(h + 1.2) * 5, Math.sin(h + 1.2) * 5, (i % 2 ? 1 : -1) * 1.5, 4 + i % 4, 1); });
+  const back = new Set(); step(20 * 32, () => vict.forEach(c => { if (!c.knock && c.speed > 2) back.add(c); }));
+  if (back.size < vict.length * 0.8) bad.push('only ' + back.size + ' of ' + vict.length + ' cars drove on after a crash');
+  if (!lcN) bad.push('no changes of lane seen'); if (lifts.length && !waited) bad.push('nobody waited at the open bridges');
+  return { name: 'drivers', count: hN + ' height samples (' + hBad + ' off), ' + lcN + ' lane changes, ' + turnN + ' samples of long vehicles turning right (' + over + ' over the line), ' + tests + ' parked players (' + hits + ' hit), ' + back.size + '/' + vict.length + ' drove on after a crash', bad: bad.filter((b, i) => !(hits <= 1 && /drove into/.test(b))) };
+}
+
+const CHECKS = { drivers: checkDrivers, congestion: checkCongestion, songs: checkSongs,  stops: checkStops,  outroad: checkOutroad, transit: checkTransit, rivals: checkRivals, sidewalks: checkSidewalks, gas: checkGas, races: checkRaces, drift: checkDrift, covered: checkCovered,  signs: checkSigns, signfacing: checkSignFacing, lamps: checkLamps, buildings: checkBuildings, traffic: () => checkTraffic(+process.argv[3] || 40, +process.argv[4] || 5), markings: checkMarkings, bridges: checkBridges, solid: checkSolid, water: checkWater, rules: checkRules, driveways: checkDriveways, smooth: checkSmooth, mesh: checkMesh, pavement: checkPavement, connected: checkConnected, lots: checkLots, doors: checkDoors, pavementgaps: checkPavementGaps, riverbanks: checkRiverBanks, bridgewalls: checkBridgeWalls, obstacles: checkObstacles, hwflow: () => checkHwFlow(+process.argv[3] || 500, +process.argv[4] || 4), lotgeo: checkLotGeo, metro: checkMetro };
 // groups: run several related checks at once
 const GROUPS = {
   placement: ['signs', 'signfacing', 'lamps', 'driveways', 'buildings', 'pavement', 'sidewalks', 'pavementgaps', 'lotgeo'],   // nothing stands where it shouldn't
   roads: ['markings', 'bridges', 'bridgewalls', 'riverbanks', 'water', 'smooth', 'mesh', 'connected', 'rules'],    // road geometry and connections
   quick: ['placement', 'roads', 'gas', 'transit', 'metro', 'drift', 'covered', 'outroad', 'songs'],                           // all static checks, seconds
-  sim: ['traffic', 'stops', 'solid', 'obstacles', 'rivals', 'races', 'lots', 'doors'],                                       // simulations, minutes
+  sim: ['traffic', 'drivers', 'stops', 'solid', 'obstacles', 'rivals', 'races', 'lots', 'doors'],                                       // simulations, minutes
   all: ['quick', 'sim']
 };
 const expand = n => GROUPS[n] ? GROUPS[n].flatMap(expand) : [n];

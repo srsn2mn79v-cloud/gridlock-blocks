@@ -12,6 +12,17 @@ modules instead of one HTML file, so it's the base to keep building on.
 
 - **iPhone sound:** audio now starts on touchend / click / keydown (the only events iPhone Safari accepts), every touch retries until the audio context is running (also after a lock or call, when iOS leaves it `interrupted`), the page asks to play as media (`navigator.audioSession.type = 'playback'`) and plays a silent looping audio element so the hardware silent switch no longer mutes Web Audio. Untested on a real iPhone.
 
+## Round: interstate rebuilt, new AI drivers, facades (2026-12-31)
+
+- **Interstate** (`src/hwLanes.js`, `src/chicago/gen_network.js`): a carriageway is always three lanes of the same width. Exits and entrances only add one auxiliary lane on the right, which leads into or comes out of the slip road. `throat` edges funnel the two carriageways into the street at each end; invisible `link` edges tie slip roads to the carriageway.
+- **Signs** (`src/chicago/hwSigns.js`): at least 75 units (about 300 ft) clear behind a bridge, or mounted on the bridge itself, with the distance worked out from where the sign really stands.
+- **AI drivers** (`src/traffic.js`): long vehicles steer with the front axle and drag the tail, so buses turn right without crossing the centre line; the swept path is tested against the player and wrecks, also during a change of lane; indicators run before every change of lane; cars rejoin their lane after a crash; cars are kept at the height of their own road.
+- **Drawbridges**: only the middle of the span lifts, with fixed road on both sides where cars queue behind the barriers. The leaves wait until the span is clear.
+- **Facades** (`src/surfaceShaders.js`, `src/generators/parcels.js`): eight kinds, shops, lobbies and roller doors, drawn in the shader. No image files, so no texture memory.
+- **Speed**: no more visibility walk over hidden objects in the ambient occlusion pass, spatial indexes for collisions and pavements, far less garbage per frame.
+- **Developer teleport** (`src/dev.js`): open the game with `?dev` (off again with `?dev=0`), or tap the "Settings" title seven times. Then tap a spot on the full map and confirm. Set `DEV_TOOLS` to false to remove it.
+- `node tools/check.mjs drivers` checks road height, a parked player, open bridges, crash recovery, indicators and wide right turns (`SEED=5`, `CITY=sf`).
+
 ## Round: radio songs, hosts, seasons, flats
 
 - **Radio songs** (`src/songs.js`, played by `src/radio.js`): 22 songs (8 Neon Drive, 7 Low Key, 7 Night Cruise FM), each 3-4 minutes with a real form: intro, A, B, A, B, bridge, A, outro. The melody is composed once per song from a fixed seed, so verses repeat exactly: a four-bar phrase that asks (lands on the fifth) and one that answers (comes home to the tonic), mixing whole and half notes with eighths and sixteenths, strong beats on chord tones, mostly stepwise; the B section is a contrasting higher pair and is doubled an octave up; the bridge holds a few long notes. The accompaniment is the old background (kick, snare, hats, arpeggios, pads) with a real bass line in each style (pulsing, walking, steady) that sits in E2-E3 and carries upper harmonics so phone speakers play it. Some songs have no lead at all (the groove is the song). The Runescape-flavoured titles are gone. `node tools/check.mjs songs` checks range, leaps, length and titles.

@@ -708,7 +708,7 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
     const toNode = car.to, far = otherEnd(next, toNode);
     const pathB = pathFor(next, toNode, far);
     const clrB = intersectionClearance(toNode, next, edgesByNode) + turnRoom(car);
-    if (pathB.length < clrB + 4) return;
+    if (pathB.length < 4) return;                      // (a short piece between two junctions still gets its arc; it simply ends sooner, see endS)
     const nn = pickNextEdge(far, toNode, car);
     const lanesB = Math.max(1, next.lanes || 1);
     const laneB = chooseLaneIndex({ laneBias: car.laneBias, from: toNode, to: far, lanes: lanesB, nextEdge: nn, edge: next, prevType: car.edge && car.edge.type, prevLanes: car.lanes, laneIndex: car.laneIndex, line: car.line });
@@ -885,6 +885,10 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
       const nx = car.nextEdge, path = pathFor(nx, car.to, otherEnd(nx, car.to)), p = sampleAt(path, q - L), lat = nx.link || car.edge.link ? (nx.link ? 0 : isMain(nx) ? AUX_LAT : 0) : isHw(nx) || isHw(car.edge) ? laneAt(nx, path, q - L, car.laneIndex) : car.lat, o = offsetVec(p.heading, lat);
       return { x: p.x + o.x, z: p.z + o.z, heading: p.heading };
     }
+    if (car.lc && isMain(car.edge)) {                 // in the middle of a change of lane: follow the drift, so that whoever stands in the new lane is seen in time
+      const C = car.lc, k = Math.min(1, (C.t + d / Math.max(5, car.speed)) / C.T), p = sampleAt(car.path, Math.min(q, L)), o = offsetVec(p.heading, C.from + (C.to - C.from) * k * k * k * (k * (k * 6 - 15) + 10)), over = Math.max(0, q - L);
+      return { x: p.x + o.x + Math.cos(p.heading) * over, z: p.z + o.z + Math.sin(p.heading) * over, heading: p.heading };
+    }
     const p = sampleAt(car.path, Math.min(q, L)), o = offsetVec(p.heading, car.lat + (car.avoidObs ? car.avoidOff - (car.lat - laneLat(car)) : 0) * Math.min(1, d / 6)), over = Math.max(0, q - L);
     return { x: p.x + o.x + Math.cos(p.heading) * over, z: p.z + o.z + Math.sin(p.heading) * over, heading: p.heading };
   }
@@ -949,7 +953,13 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
       cap = Math.min(cap, Math.max(o.speed < 2 && (o.waitT || 0) > 2 ? 0 : 3, o.speed - 0.8 + Math.max(0, al - 8) * 0.35));
       break;
     }
-    if (car.lc) { car.mustGo = false; return cap; }
+    if (car.lc) {
+      car.mustGo = false;
+      if (obs && car.speed < 0.6 && nearest < 9 && (car.waitT || 0) > 1.5 && (obs.isPlayer || obs.crashTimer > 0 || obs.parkedCar) && obs.speed < 1 && car.lc.lane0 !== undefined) {       // somebody stands in the new lane: back to the old one
+        const back = car.lc.lane0; car.lc = { from: car.lat, to: LANES[back], t: 0, T: 3, lane0: car.laneIndex }; car.sig = Math.sign(back - car.laneIndex); car.sigT = 2; car.laneIndex = back; car._pass = now + 6000;
+      }
+      return cap;
+    }
     if (want === lane || now < (car.laneT || 0)) { car.sig = 0; car.sigT = 0; car.mustGo = false; return cap; }
     const dir = Math.sign(want - lane), tl = lane + dir;
     if (car.sig !== dir) { car.sig = dir; car.sigT = 0; }
@@ -968,7 +978,7 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
     }
     if (!clear && must && sync) cap = Math.min(cap, Math.max(3.5, sync.a > 0 ? sync.v - 0.5 : sync.v + (sync.al < 5 ? -1.5 : 2)));         // match the speed of the lane, and drop back or pull ahead to line up with a gap
     if (clear && car.sigT > (urgent ? 1.5 : 2.8)) {
-      car.lc = { from: car.lat, to: target, t: 0, T: Math.max(3, Math.min(4.8, 2.4 + 34 / Math.max(6, car.speed))) }; car.laneIndex = tl;
+      car.lc = { from: car.lat, to: target, t: 0, T: Math.max(3, Math.min(4.8, 2.4 + 34 / Math.max(6, car.speed))), lane0: lane }; car.laneIndex = tl;
     } else if (!must && car.sigT > 9) { car.sig = 0; car.sigT = 0; car.laneT = now + 7000; car.passOff = Math.max(0, car.passOff - 1); }
     return cap;
   }
@@ -1363,7 +1373,8 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
       // the height comes from the road the car is on: where roads cross above each other, the surface nearest to that height is the right one
       const planY = car.conn ? car.conn.y0 + (car.conn.y1 - car.conn.y0) * Math.min(1, car.conn.cs / car.conn.length) : roadY(car.path, car.s - front);
       car.planY = planY;
-      const y = heightAt ? heightAt(x, z, planY + 0.35) : 0;
+      let y = heightAt ? heightAt(x, z, planY + 0.35) : 0;
+      if (Math.abs(y - planY) > 0.9 && !car.edge.drawbridge) y = planY;                 // whatever the ground says: a car stays on its own road, on every bridge and ramp
       car.mesh.position.set(x, y, z);
       // level of detail by distance to the player: full model close up, one box beyond ~130 u, nothing past ~430 u
       if (lastPlayer) {

@@ -59,7 +59,7 @@ export function buildEdgesByNode(edges) {
 export function intersectionClearance(nodeId, edge, edgesByNode) {
   let maxHalf = 0;
   (edgesByNode[nodeId] || []).forEach(o => {
-    if (o !== edge && !o.link) maxHalf = Math.max(maxHalf, (o.width || 9) / 2);
+    if (o !== edge && !o.link) maxHalf = Math.max(maxHalf, o.throat ? 9 : (o.width || 9) / 2);        // (the two funnels of an interstate's end are together a little wider than one of them)
   });
   return maxHalf + 1.5;
 }

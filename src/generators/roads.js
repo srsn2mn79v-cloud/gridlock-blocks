@@ -483,7 +483,7 @@ export function buildRoads(cityData) {
     if (e.throat) {
       const T = throatPath(e, nodes, edgesByNode); if (!T) return;
       drawThroat(group, e, T, a.elevation || 0);
-      (group.userData.mapPaths ||= []).push({ type: e.type, width: e.width, structure: e.structure, minY: 0, pts: T.pts.map(p => [p.x, p.z]) });
+      T.pts.forEach((p, i) => { const q = T.pts[i + 1]; if (q) (group.userData.mapPaths ||= []).push({ type: e.type, width: p.half + q.half, structure: e.structure, minY: 0, pts: [[p.x, p.z], [q.x, q.z]] }); });
       return;
     }
     const color = e.ped ? 0x948f86 : e.ramp ? roadColor.highway : (roadColor[e.type] || 0x3c3f44);

@@ -3,7 +3,7 @@
 // actually is.
 import { segGrid } from './segGrid.js';
 import * as THREE from 'three';
-import { buildEdgesByNode, intersectionClearance, buildHorizontalCurve } from './roadMath.js';
+import { buildEdgesByNode, intersectionClearance, buildHorizontalCurve, throatPath } from './roadMath.js';
 
 // 1 world unit = 1.25 m: a 0.1 u kerb is 12.5 cm, a 2.8 u pavement 3.5 m
 export const CURB_HEIGHT = 0.1;
@@ -210,6 +210,7 @@ function groundRoadClearance(cityData) {
   for (const id in nodes) { const c = buildHorizontalCurve(id, nodes, by); if (c) curves[id] = c; }
   (cityData.roadEdges || []).forEach(e => {
     let a = nodes[e.from], b = nodes[e.to]; if (!a || !b || e.structure === 'tunnel' || e.link) return;
+    if (e.throat) { const T = throatPath(e, nodes, by); if (T) for (let i = 0; i + 1 < T.pts.length; i++) add(T.pts[i].x, T.pts[i].z, T.pts[i + 1].x, T.pts[i + 1].z, Math.max(T.pts[i].half, T.pts[i + 1].half)); return; }
     if (low(a) !== low(b)) {   // a ramp up to a bridge: its low part (under 1.2 u) still lies on the ground
       const lo = low(a) ? a : b, hi = low(a) ? b : a, t = (1.2 - (lo.elevation || 0)) / ((hi.elevation || 0) - (lo.elevation || 0) || 1);
       const cut = { x: lo.x + (hi.x - lo.x) * t, z: lo.z + (hi.z - lo.z) * t, elevation: 1.2 };
