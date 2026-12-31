@@ -793,6 +793,20 @@ async function checkMetro() {
   (tn.segs || []).forEach(s => { if (s.chain !== undefined && !s.feeder) { segs++; if (!s.rails) bad.push('tunnel part without rails @' + r1(s.x || 0) + ',' + r1(s.z || 0)); } });
   const st = (transit.metro && transit.metro.lines || []).flatMap(l => l.stations);
   st.forEach(s => { if (!(tn.stairs || []).some(h => Math.hypot(h.S.x - s.x, h.S.z - s.z) < 1)) bad.push('station ' + s.name + ' has no walk-down shaft'); });
+  // walk it: from the foot of the stairs, wherever across their width you step off, you can go on in the direction of the corridor without hitting anything
+  (tn.stairs || []).forEach(t => {
+    const fp = t.S.fp, free = (x, z) => tn.footOK(x, z, fp);
+    for (const lat of [-2.4, -1.85, -1, 0, 1, 1.85, 2.4]) {
+      let x = t.px + t.dx * (t.SL - 0.3) - t.dz * lat, z = t.pz + t.dz * (t.SL - 0.3) + t.dx * lat, n = 0;
+      const goal = [t.fx + t.cx * Math.min(8, t.cl * 0.6), t.fz + t.cz * Math.min(8, t.cl * 0.6)];
+      for (; n < 200 && Math.hypot(goal[0] - x, goal[1] - z) > 0.6; n++) {
+        const gx = goal[0] - x, gz = goal[1] - z, gl = Math.hypot(gx, gz), dx = gx / gl * 0.12, dz = gz / gl * 0.12; let ok = false;
+        for (const a of [0, 0.35, -0.35, 0.7, -0.7, 1.05, -1.05]) { const c = Math.cos(a), s = Math.sin(a), nx = x + dx * c - dz * s, nz = z + dx * s + dz * c; if (free(nx, nz)) { x = nx; z = nz; ok = true; break; } }
+        if (!ok) break;
+      }
+      if (Math.hypot(goal[0] - x, goal[1] - z) > 0.6) bad.push('station ' + t.S.name + ': a walker gets stuck at the foot of the stairs (' + lat + ' u from their middle)');
+    }
+  });
   // walkable: from the top of every shaft, down the stairs and along the concourse, the floor under a walker steps down smoothly and is never missing
   (tn.stairs || []).forEach(t => {
     let prev = 0, y = 0;

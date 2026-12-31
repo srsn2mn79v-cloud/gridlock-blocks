@@ -45,6 +45,7 @@ import { createPuffs } from './puffs.js';
 import { setGlow } from './glow.js';
 import { createEnvironment } from './environment.js';
 import { createMinimap } from './minimap.js';
+import { installDevTools } from './dev.js';
 import { pointInPoly } from './chicago/geom.js';
 import { createMenu, loadSettings, saveSettings } from './menu.js';
 import { createWorld } from './world.js';
@@ -962,6 +963,7 @@ function animate() {
   }
   if (fpsT >= 0.5) { fpsEl.textContent = Math.round(fpsFrames / fpsT) + ' FPS'; fpsFrames = 0; fpsT = 0; }
   env.update(dt, camera.position);
+  riverbanks.update(env.snowAccumulation, env.groundTint);
   waterTime.value += dt;
   marketDecor.userData.update(env.hour, nightK);
   // View distance: scale the fog and cut the camera's far plane just beyond it, so geometry
@@ -1116,6 +1118,7 @@ function animate() {
   renderFrame();
   requestAnimationFrame(animate);
 }
+installDevTools({ city, car, world, minimap, blocked: () => races.active() || flight.active || world.mode !== 'city' });
 window.__game = { hills, hillAt, bus, roadsGroup, tunnels, flight, seasons, wakeLock, interstate, cruise, airport, port, goldenGate, shopLots, drawbridge, boats, hail, camRig, interior, fuel, radio, weather, plowFx, puffs, gfx, transit, parkedCars, skids, audio, races, structures, world, renderer, taxi, input, destruction, collisionWorld, lampDefs, signs, propInstances, env, settings, menu, minimap, scene, camera, car, city, traffic, pedestrians, lampPool, reflectors, heightAt, offences: { get wrongWay() { return wrongWayOffences; } } };
 // Arriving through the tunnel from another city (travel.js): come out of the inbound tube at the speed, time of day and radio station
 // the player went in with, then lift the tunnel off the screen once a few frames of the new city have been drawn.

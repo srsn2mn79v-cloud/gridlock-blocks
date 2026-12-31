@@ -15,7 +15,9 @@ export const LEAF = {
   bush: Object.assign(new THREE.MeshStandardMaterial({ color: 0x2f7a3c, flatShading: true }), { userData: { leaf: { base: 0x2f7a3c, fall: 0x9a5a2a, stays: true } } })
 };
 const woodMat = new THREE.MeshStandardMaterial({ color: 0x5b4632 }), oakWoodMat = new THREE.MeshStandardMaterial({ color: 0x5a4430 });
-// bare branches: hidden inside the foliage in summer, the skeleton of the tree in winter
+// bare branches: the skeleton of the tree once its leaves are down. They have materials of their own (a shade off the trunk's) so that they can be
+// left out while there are leaves on: they used to stick out through the crown in summer.
+const twigMat = Object.assign(new THREE.MeshStandardMaterial({ color: 0x5b4633 }), { userData: { twig: true } }), oakTwigMat = Object.assign(new THREE.MeshStandardMaterial({ color: 0x5a4431 }), { userData: { twig: true } });
 function branches(g, mat, y0, spread, n, len, seedK) {
   const geo = new THREE.CylinderGeometry(0.035, 0.07, len, 4); geo.translate(0, len / 2, 0);
   for (let i = 0; i < n; i++) {
@@ -32,7 +34,7 @@ function treeMesh() {
   const leaves = new THREE.Mesh(new THREE.ConeGeometry(1.1, 2.2, 7), LEAF.cone);
   leaves.position.y = 2.1; leaves.castShadow = true;
   g.add(trunk, leaves);
-  branches(g, woodMat, 1.0, 0.8, 5, 1.7, 0);
+  branches(g, twigMat, 1.0, 0.8, 5, 1.7, 0);
   return g;
 }
 
@@ -338,7 +340,7 @@ function oakMesh(prop) {
     const m = new THREE.Mesh(new THREE.IcosahedronGeometry(r * k, 1), i % 2 ? LEAF.oakA : LEAF.oakB);
     m.position.set(x * k, y * k, z * k); m.castShadow = true; g.add(m);
   });
-  const sub = new THREE.Group(); sub.scale.setScalar(k); branches(sub, oakWoodMat, 2.0, 1.4, 6, 2.0, k * 3); g.add(sub);
+  const sub = new THREE.Group(); sub.scale.setScalar(k); branches(sub, oakTwigMat, 2.0, 1.4, 6, 2.0, k * 3); g.add(sub);
   return g;
 }
 function bushMesh(prop) {
@@ -470,6 +472,7 @@ function mergeStaticProps(meshes) {
     const mesh = new THREE.Mesh(mergeGeometries(b.geos, false), mats.get(b.mk));
     mesh.castShadow = true;
     if (mesh.material.userData && mesh.material.userData.leaf) { mesh.userData.leaf = true; (out.userData.leafMeshes ||= []).push(mesh); }       // seasons.js hides these in winter
+    if (mesh.material.userData && mesh.material.userData.twig) { mesh.visible = false; (out.userData.twigMeshes ||= []).push(mesh); }             // ... and shows these
     out.add(mesh);
   });
   return out;
@@ -596,7 +599,7 @@ export function buildProps(cityData) {
   });
   const stream = group.userData.stream = createInstanceStream();   // main.js calls stream.update(camera, drawDistance) every frame
   if (parked.length) group.add(buildParkedCars(parked, stream));
-  if (statics.length) { const st = mergeStaticProps(statics); group.add(st); group.userData.leafMeshes = st.userData.leafMeshes || []; }
+  if (statics.length) { const st = mergeStaticProps(statics); group.add(st); group.userData.leafMeshes = st.userData.leafMeshes || []; group.userData.twigMeshes = st.userData.twigMeshes || []; }
   group.userData.trees = (cityData.props || []).filter(q => q.type === 'oak' || q.type === 'tree').map(q => [q.x, q.z, q.type === 'oak' ? 1.9 : 1.3]);       // where leaves can fall (seasons.js)
   if (awnings.length) group.add(mergeStaticProps(awnings));
   if (neonSigns.length) { const ns = buildNeonSigns(neonSigns, stream); group.add(ns); group.userData.neon = ns.userData; }

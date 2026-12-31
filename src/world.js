@@ -375,7 +375,7 @@ export function createWorld({ tunnels = null, transit = null, setGarageHoles, ci
     let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9; p.footprint.forEach(([x, z]) => { x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z); });
     addGrid(x0 - 1, z0 - 1, x1 + 1, z1 + 1, { poly: p.footprint });
   });
-  collisionWorld.forEach(c => { if (c.kind === 'prop' && c.blocksCar && c.radius > 0.25) addGrid(c.x - c.radius, c.z - c.radius, c.x + c.radius, c.z + c.radius, { c }); });
+  collisionWorld.forEach(c => { if (c.kind === 'prop' && c.blocksCar && c.radius > 0.25 && !c.tunnelRim) addGrid(c.x - c.radius, c.z - c.radius, c.x + c.radius, c.z + c.radius, { c }); });
   const waterPolys = parcelInstances.filter(p => p.type === 'water').map(p => p.footprint);
   const R = 0.32;
   const rectHit = (rs, x, z, r) => rs.some(q => x > q.x0 - r && x < q.x1 + r && z > q.z0 - r && z < q.z1 + r);
@@ -432,7 +432,11 @@ export function createWorld({ tunnels = null, transit = null, setGarageHoles, ci
     const esc = mode === 'city' && tunnels && tunnels.footDrift ? tunnels.footDrift(foot.x, foot.z) : null;
     const dx = (foot.dirX || 0) * foot.speed * dt + foot.pushX * dt + (esc ? esc[0] * dt : 0), dz = (foot.dirZ || 0) * foot.speed * dt + foot.pushZ * dt + (esc ? esc[1] * dt : 0);
     let nx = foot.x + dx, nz = foot.z + dz;
-    if (blockedAt(nx, nz)) { if (!blockedAt(foot.x + dx, foot.z)) nz = foot.z; else if (!blockedAt(foot.x, foot.z + dz)) nx = foot.x; else { nx = foot.x; nz = foot.z; foot.speed *= 0.3; } }
+    if (blockedAt(nx, nz)) {              // slide along whatever is in the way, at any angle: the nearest free direction to the one asked for
+      let ok = false;
+      for (const a of [0.35, -0.35, 0.7, -0.7, 1.05, -1.05, 1.4, -1.4]) { const c = Math.cos(a), s = Math.sin(a), x = foot.x + (dx * c - dz * s) * c, z = foot.z + (dx * s + dz * c) * c; if (!blockedAt(x, z)) { nx = x; nz = z; ok = true; break; } }
+      if (!ok) { nx = foot.x; nz = foot.z; foot.speed *= 0.3; }
+    }
     if (mode === 'city') { foot.x = Math.max(B[0], Math.min(B[2], nx)); foot.z = Math.max(B[1], Math.min(B[3], nz)); } else { foot.x = nx; foot.z = nz; }
     const tf = mode === 'city' && tunnels && tunnels.footFloor ? tunnels.footFloor(foot.x, foot.z, foot.y) : null;
     const gy = mode === 'flat' ? cur.flat.floorY : tf != null ? tf : heightAt(foot.x, foot.z, foot.y);
@@ -446,6 +450,7 @@ export function createWorld({ tunnels = null, transit = null, setGarageHoles, ci
       const fw = l.userData.fw; if (fw) { fw.position.set(0, 0.88 * (1 - Math.cos(ang)), -0.88 * Math.sin(ang)); fw.rotation.x = ang * 0.45; }   // the foot follows the swinging leg, kept flatter than the shin
     });
   }
+  function placeFoot(x, z, y = 0) { foot.x = x; foot.z = z; foot.y = y; foot.speed = 0; foot.pushX = foot.pushZ = 0; stepFoot(0); camSnap = true; }          // developer teleport
   function exitCar() {
     const h = car.heading, lx = Math.cos(h), lz = -Math.sin(h);
     for (const s of [1, -1]) {
@@ -1387,6 +1392,7 @@ export function createWorld({ tunnels = null, transit = null, setGarageHoles, ci
   applyMods();
 
   return {
+    placeFoot,
     get onFoot() { return onFoot; },
     hudLevel: () => modsOf(car.styleKey).hud | 0,
     get modal() { return !!modal; },

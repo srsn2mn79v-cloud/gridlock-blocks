@@ -193,6 +193,8 @@ export function createTunnels({ city, scene, transit, collisionWorld, parcels = 
     } }
     if (best) { best.SL = SL; stairs.push(best); S.stair = best; openings.push({ x: S.x + nx * best.side * (W / 2), z: S.z + nz * best.side * (W / 2) }); }
   });
+  const LAND = 3.35;             // the round landing at the foot of every stair: stairs and corridor meet at an angle there, and without it a wedge was missing right where the escalator lets you off
+  const onLanding = (t, x, z) => { const a = x - t.fx, b = z - t.fz; return a * a + b * b < (LAND - 0.25) * (LAND - 0.25); };
   const sideP = (S, x, z) => (x - S.x) * S.fr.nx + (z - S.z) * S.fr.nz;
   const rectOf = (ax, az, dx, dz, len, hw) => ({ ax, az, dx, dz, len, hw });
   const inRect = (x, z, o, hw = o.hw) => { const rx = x - o.ax, rz = z - o.az, u = rx * o.dx + rz * o.dz, l = -rx * o.dz + rz * o.dx; return u >= -0.01 && u <= o.len && Math.abs(l) <= hw; };
@@ -310,12 +312,15 @@ export function createTunnels({ city, scene, transit, collisionWorld, parcels = 
     { const q = P3(0.8, 0); bx(B(0x3a3f45), 0.4, 0.5, 7.1, q[0], 4.55, q[1], ry); const sg = new THREE.Mesh(new THREE.PlaneGeometry(5.2, 1.3), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), side: THREE.DoubleSide })); sg.position.set(q[0], 3.7, q[1]); sg.rotation.y = Math.atan2(-t.dx, -t.dz); g.add(sg); }
     // the concourse from the foot of the stairs to the platform
     const cry = Math.atan2(-t.cz, t.cx), C3 = (u, lat) => [t.fx + t.cx * u - t.cz * lat, t.fz + t.cz * u + t.cx * lat];
+    { const cyl = new THREE.CylinderGeometry(LAND, LAND, 1, 28), fl = new THREE.Mesh(cyl, tileM), ce = new THREE.Mesh(cyl, ceilM2); fl.scale.y = 0.2; fl.position.set(t.fx, FP - 0.095, t.fz); ce.scale.y = 0.3; ce.position.set(t.fx, FP + 3.37, t.fz); g.add(fl, ce); pools.push([t.fx, t.fz, FP + 0.05, 8]);
+      // its wall: a ring, open towards the stairs and the corridor
+      for (let k = 0; k < 28; k++) { const a = (k + 0.5) / 28 * Math.PI * 2, x = Math.cos(a), z = Math.sin(a), s = -(x * t.dx + z * t.dz), c = x * t.cx + z * t.cz; if (s > 0.42 || c > 0.6) continue; bxi(wallM, LAND * 2 * Math.PI / 28 + 0.12, 3.5, 0.25, t.fx + x * LAND, FP + 1.7, t.fz + z * LAND, Math.atan2(x, z)); } }
     for (let u = 0; u < t.cl; u += 4) {
       const pl = Math.min(4, t.cl - u), mid = u + pl / 2, q = C3(mid, 0);
       bxi(tileM, pl + 0.1, 0.2, CHW * 2 + 0.2, q[0], FP - 0.1, q[1], cry); bxi(ceilM2, pl + 0.1, 0.3, CHW * 2 + 0.6, q[0], FP + 3.35, q[1], cry);
       bxi(B(col), pl + 0.1, 0.02, 0.25, q[0], FP + 0.01, q[1], cry); if ((u / 4) % 2 === 0) { bxi(lampM, 1.4, 0.08, 0.8, q[0], FP + 3.15, q[1], cry); pools.push([q[0], q[1], FP + 0.04, 7]); }
       if ((u / 4) % 2 === 1 && u + pl < t.cl - 2 && u > 3) { const sd2 = ((u / 4) % 4 === 1) ? 1 : -1, w2 = C3(mid, sd2 * (CHW - 0.03)); ads.push([w2[0], FP + 1.75, w2[1], Math.atan2(sd2 * t.cz, -sd2 * t.cx), 2.8, 1.7, si3++]); }
-      [-1, 1].forEach(sd => { const w = C3(mid, sd * (CHW + 0.15)); if (u + pl > t.cl - 1.5) return; bxi(wallM, pl + 0.1, 3.4, 0.3, w[0], FP + 1.7, w[1], cry); });
+      [-1, 1].forEach(sd => { const w = C3(mid, sd * (CHW + 0.15)); if (u + pl > t.cl - 1.5) return; const c0 = u === 0 ? 2.4 : 0, wm = C3(mid + c0 / 2, sd * (CHW + 0.15)); if (pl - c0 > 0.4) bxi(wallM, pl + 0.1 - c0, 3.4, 0.3, wm[0], FP + 1.7, wm[1], cry); });
     }
     shafts.push({ tex });
   });
@@ -443,22 +448,23 @@ export function createTunnels({ city, scene, transit, collisionWorld, parcels = 
   api.footFloor = (x, z, refY) => {
     for (const t of stairs) { if (inRect(x, z, t.sr)) { const u = (x - t.px) * t.dx + (z - t.pz) * t.dz; return stairY(t, u); } }
     if (refY > -3) return null;
-    for (const t of stairs) if (inRect(x, z, t.cr) && Math.abs(sideP(t.S, x, z)) > 3.1) return t.S.fp;
+    for (const t of stairs) if ((inRect(x, z, t.cr) || onLanding(t, x, z)) && Math.abs(sideP(t.S, x, z)) > 3.1) return t.S.fp;
     for (const p of platforms) if (inRect(x, z, p)) return refY > p.S.fp - 0.75 ? p.S.fp : null;       // up on the platform, or (down on the track) a wall you cannot climb
     for (const r of stepRamps) if (inRect(x, z, r)) return r.S.fp - PFH * Math.max(0, Math.min(1, ((x - r.ax) * r.dx + (z - r.az) * r.dz) / r.len));
     for (const o of trackZones) if (inRect(x, z, o)) return FL0 + o.S.dy + 0.2;                         // the track bed
     return null;
   };
   api.footOK = (x, z, refY) => {
-    for (const t of stairs) if (inRect(x, z, t.sr) || (inRect(x, z, t.cr) && Math.abs(sideP(t.S, x, z)) > 3.1)) return true;
+    for (const t of stairs) if (inRect(x, z, t.sr) || ((inRect(x, z, t.cr) || onLanding(t, x, z)) && Math.abs(sideP(t.S, x, z)) > 3.1)) return true;
     for (const p of platforms) if (inRect(x, z, p)) return refY == null || refY > p.S.fp - 0.75;
     for (const r of stepRamps) if (inRect(x, z, r)) return true;
     for (const o of trackZones) if (inRect(x, z, o)) return true;
     return false;
   };
-  api.footDrift = (x, z) => { for (const t of stairs) { if (!inRect(x, z, t.sr)) continue; const lat = -(x - t.px) * t.dz + (z - t.pz) * t.dx; if (Math.abs(lat) < 1.2 || Math.abs(lat) > 2.5) return null; const k = lat < 0 ? 2.4 : -2.4; return [t.dx * k, t.dz * k]; } return null; };
+  api.footDrift = (x, z) => { for (const t of stairs) { if (!inRect(x, z, t.sr)) continue; const lat = -(x - t.px) * t.dz + (z - t.pz) * t.dx; if (Math.abs(lat) < 1.2 || Math.abs(lat) > 2.5) return null; const u = (x - t.px) * t.dx + (z - t.pz) * t.dz; if (u < 0.6 || u > t.SL - 0.8) return null;             // the flat plates at both ends stand still
+    const k = lat < 0 ? 1.5 : -1.5; return [t.dx * k, t.dz * k]; } return null; };
   api.platformSpot = t => { const S = t.S, { tx, tz, nx, nz } = S.fr, sd = t.side, tt = (Math.random() * 2 - 1) * (PLH - 4), lat = sd * (PL0 + 0.9 + Math.random() * (PL1 - PL0 - 1.8)); return { x: S.x + tx * tt + nx * lat, z: S.z + tz * tt + nz * lat, fx: -nx * sd, fz: -nz * sd, y: S.fp }; };
   api.platTargets = () => platforms.map(p => ({ x: p.mx, z: p.mz, y: p.S.fp, st: p.S.st, line: p.S.line, key: p.S.st.id + ':' + p.sd, nx: p.dx, nz: p.dz }));
-  const stepAnim = dt => shafts.forEach(sh => { sh.tex[0].offset.y += dt * 2.4 / 0.6; sh.tex[1].offset.y -= dt * 2.4 / 0.6; });
+  const stepAnim = dt => shafts.forEach(sh => { sh.tex[0].offset.y += dt * 1.5 / 0.6; sh.tex[1].offset.y -= dt * 1.5 / 0.6; });
   return api;
 }

@@ -10,7 +10,7 @@ const inPoly = (x, z, f) => { let c = false; for (let i = 0, j = f.length - 1; i
 
 export function buildRiverBanks(city) {
   const rivers = city.rivers || [], group = new THREE.Group(), field = createRiverField(rivers);
-  if (!rivers.length) return { group, holes: [] };
+  if (!rivers.length) return { group, holes: [], update() {} };
   const lakes = (city.parcels || []).filter(p => p.type === 'water' && !p.river).map(p => p.footprint);
   // the ground hole: every river's banks, merged (overlapping holes would break the triangulation)
   const polys = rivers.map(r => [ribbonPoly(r.pts, r.half + BANK_W).map(p => [p[0], p[1]])]);
@@ -39,7 +39,17 @@ export function buildRiverBanks(city) {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
   geo.setIndex(idx); geo.computeVertexNormals();
-  const banks = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, side: THREE.DoubleSide }));
+  const bankMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, side: THREE.DoubleSide }), look = { snow: { value: 0 }, tint: { value: new THREE.Color(0x5d7a45) }, tintK: { value: 0 } };
+  // the banks follow the ground they run into: its colour by season, and snow on everything above the water (see update())
+  bankMat.onBeforeCompile = sh => {
+    sh.uniforms.uBkSnow = look.snow; sh.uniforms.uBkTint = look.tint; sh.uniforms.uBkK = look.tintK;
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vBk;').replace('#include <project_vertex>', '#include <project_vertex>\nvBk = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vBk; uniform float uBkSnow; uniform vec3 uBkTint; uniform float uBkK;').replace('#include <color_fragment>', `#include <color_fragment>
+      { float gr = smoothstep(-0.9, -0.25, vBk.y); diffuseColor.rgb = mix(diffuseColor.rgb, uBkTint, uBkK * gr);
+        float edge = 0.10 * sin(vBk.x * 1.7 + sin(vBk.z * 0.9)) + 0.07 * sin(vBk.z * 2.3);               // an uneven line where the snow ends just above the water
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.807, 0.863, 0.913), uBkSnow * 0.95 * smoothstep(-1.45, -1.15, vBk.y + edge)); }`);
+  };
+  const banks = new THREE.Mesh(geo, bankMat);
   banks.receiveShadow = true; group.add(banks);
   // a dark floor under the whole channel, so a skipped quad never shows the sky
   holes.forEach(ring => {
@@ -47,5 +57,5 @@ export function buildRiverBanks(city) {
     const g = new THREE.ShapeGeometry(shape); g.rotateX(-Math.PI / 2);
     const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: 0x2f2920, roughness: 1 })); m.position.y = BED_Y - 0.15; group.add(m);
   });
-  return { group, holes };
+  return { group, holes, update(snow, groundTint) { look.snow.value = snow; if (groundTint) { look.tint.value.copy(groundTint.color); look.tintK.value = groundTint.k; } } };
 }

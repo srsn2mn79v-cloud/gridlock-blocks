@@ -454,8 +454,8 @@ export function buildChicago() {
         frontKeys(bb).forEach(k => { (frontBk.get(k) || frontBk.set(k, []).get(k)).push(rec); });
         front.push(rec);
         const col = pick(arch.pal), height = Math.round(arch.h);
-        parcels.push({ type: 'building', district: dis ? dis.name : 'Edge', height, color: col, roof: arch.roof, ...(rot != null ? { rot, awning: arch.awning ? pick(AWN) : undefined } : {}), front: true, footprint: f });
-        if (arch.podium) { const m = 1.12, cxp = (f[0][0] + f[2][0]) / 2, czp = (f[0][1] + f[2][1]) / 2, big = f.map(q => [r2(cxp + (q[0] - cxp) * m), r2(czp + (q[1] - czp) * m)]); if (big.every(q => standable(q[0], q[1], 2.2))) parcels.push({ type: 'building', district: dis ? dis.name : 'Edge', height: 7, color: 0xb8b2a6, roof: 'flat', ...(rot != null ? { rot } : {}), footprint: big }); }
+        parcels.push({ type: 'building', district: dis ? dis.name : 'Edge', height, color: col, roof: arch.roof, dst: dis ? dis.style : 'mid', ...(arch.awning || arch.shopRow ? { shops: true } : {}), ...(rot != null ? { rot, awning: arch.awning ? pick(AWN) : undefined } : {}), front: true, footprint: f });
+        if (arch.podium) { const m = 1.12, cxp = (f[0][0] + f[2][0]) / 2, czp = (f[0][1] + f[2][1]) / 2, big = f.map(q => [r2(cxp + (q[0] - cxp) * m), r2(czp + (q[1] - czp) * m)]); if (big.every(q => standable(q[0], q[1], 2.2))) parcels.push({ type: 'building', podiumShops: true, district: dis ? dis.name : 'Edge', height: 7, color: 0xb8b2a6, roof: 'flat', ...(rot != null ? { rot } : {}), footprint: big }); }
         t += ok.ww + arch.gap;
       }
     }
@@ -523,7 +523,7 @@ export function buildChicago() {
     // residential blocks (brick / pastel, balconies, hipped roof) fill about 4 in 10 of the low and mid-rise lots
     const resi = (dis.style === 'low' || dis.style === 'mid') && hgt <= 30 && x1 - x0 >= 8 && z1 - z0 >= 8 && rand() < 0.42;
     if (resi) hgt = Math.max(9, Math.min(24, hgt));
-    parcels.push({ type: 'building', district: dis.name, height: hgt, color: (hexN => hexN(pick(resi ? (dis.resiPal || PAL.resi) : (dis.pal || PAL[dis.style] || PAL.mid))))(c => typeof c === 'string' ? parseInt(c.slice(1), 16) : c), roof: resi ? 'resi' : roof, ...(resi ? { residential: true } : {}), footprint: rectFp(r2(x0), r2(z0), r2(x1), r2(z1)) });
+    parcels.push({ type: 'building', district: dis.name, dst: dis.style, height: hgt, color: (hexN => hexN(pick(resi ? (dis.resiPal || PAL.resi) : (dis.pal || PAL[dis.style] || PAL.mid))))(c => typeof c === 'string' ? parseInt(c.slice(1), 16) : c), roof: resi ? 'resi' : roof, ...(resi ? { residential: true } : {}), footprint: rectFp(r2(x0), r2(z0), r2(x1), r2(z1)) });
   });
 
   // ---- shop buildings (small, colour-coded) at the end of each alley

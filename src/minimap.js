@@ -205,7 +205,7 @@ export function createMinimap(city, roadsGroup) {
     else if (e.code === 'Escape' && fullOpen) { setFull(false); escAt = performance.now(); }
   });
   const centreOnCar = () => { const car = lastCar; if (!car) return; zoom = 3; cu = toU(car.x); cv = toV(car.z); clampView(); };
-  const setFull = v => { if (v && !fullOpen && !pickCb) centreOnCar(); fullOpen = v; lastFull = 0; full.style.display = v ? 'block' : 'none'; if (!v) { pickCb = null; full.querySelector('.fmt').textContent = 'City map'; full.querySelector('.fmh').textContent = '· drag to move, scroll or pinch to zoom, M / Esc to close'; } };
+  const setFull = v => { if (!v && tapOff) tapOff(); if (v && !fullOpen && !pickCb) centreOnCar(); fullOpen = v; lastFull = 0; full.style.display = v ? 'block' : 'none'; if (!v) { pickCb = null; full.querySelector('.fmt').textContent = 'City map'; full.querySelector('.fmh').textContent = '· drag to move, scroll or pinch to zoom, M / Esc to close'; } };
   el.addEventListener('click', () => setFull(true));
   const clampView = () => { zoom = Math.max(1, Math.min(8, zoom)); cu = Math.max(fullRect.x0, Math.min(fullRect.x0 + fullRect.w, cu)); cv = Math.max(fullRect.y0, Math.min(fullRect.y0 + fullRect.h, cv)); lastFull = 0; };
   const zoomAt = (k, sx, sy) => {       // zoom by factor k keeping the map point under (sx, sy) fixed
@@ -222,12 +222,13 @@ export function createMinimap(city, roadsGroup) {
     const dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY; moved += Math.abs(dx) + Math.abs(dy);
     if (moved > 6) { cu -= dx / view.scale; cv -= dy / view.scale; clampView(); full.style.cursor = 'grabbing'; }
   });
+  let tapCb = null, tapOff = null;              // developer tools (dev.js): what a tap on the open map does
   const pup = e => {
     const wasTap = ptr.size === 1 && moved <= 6 && downAt; ptr.delete(e.pointerId); pinch = 0; full.style.cursor = pickCb ? 'crosshair' : 'grab';
     if (wasTap && pickCb) {      // choose a destination: the map point under the tap, in world coordinates
       const u = cu + (e.clientX - view.cw / 2) / view.scale, v = cv + (e.clientY - view.cy) / view.scale;
       const cb = pickCb; setFull(false); cb({ x: maxX - u / SCALE, z: maxZ - v / SCALE });
-    }
+    } else if (wasTap && tapCb) tapCb({ x: maxX - (cu + (e.clientX - view.cw / 2) / view.scale) / SCALE, z: maxZ - (cv + (e.clientY - view.cy) / view.scale) / SCALE }, e.clientX, e.clientY);
   };
   full.addEventListener('pointerup', pup); full.addEventListener('pointercancel', e => { ptr.delete(e.pointerId); pinch = 0; });
   full.querySelector('.fmbtns').addEventListener('click', e => {
@@ -238,5 +239,5 @@ export function createMinimap(city, roadsGroup) {
   // pick mode: the player taps a place on the map (used for hailing a cab)
   function pick(title, cb) { pickCb = cb; zoom = 1; cu = fullRect.x0 + fullRect.w / 2; cv = fullRect.y0 + fullRect.h / 2; full.querySelector('.fmt').textContent = title; full.querySelector('.fmh').textContent = '· tap the map to choose, ✕ to cancel'; full.style.cursor = 'crosshair'; setFull(true); }
 
-  return { el, update, drawFull, setFull, pick, toggleFull: () => setFull(!fullOpen), escAt: () => escAt, isFullOpen: () => fullOpen, debug: { off, toU, toV, paths } };
+  return { el, update, drawFull, setTap(cb, off) { tapCb = cb; tapOff = off; }, setFull, pick, toggleFull: () => setFull(!fullOpen), escAt: () => escAt, isFullOpen: () => fullOpen, debug: { off, toU, toV, paths } };
 }

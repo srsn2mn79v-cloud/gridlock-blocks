@@ -6,22 +6,23 @@
 // Press R (or tap the radio pill) to change station. The radio keeps playing in garages (with the garage echo) and quietly in flats.
 const midi = n => 440 * Math.pow(2, (n - 69) / 12);
 
+// Lines that only make sense at a certain time start with a mark: ☾ after dark, ☀ in daylight, ☼ in the morning. Everything else can be said at any hour.
 const SYNTH = [
-  { id: 'neon', name: 'Neon Drive', synth: 'neon', tag: 'all night, all neon', dj: { name: 'DJ Vega', gender: 'm', pitch: 0.78, rate: 1.1,
-    greet: ['Hey night owls.', 'Good to have you out there.', 'Keep it between the lines, drivers.', 'Neon Drive, still rolling.', 'Hello night owls, DJ Vega here.', 'Stay safe out there.', 'Good to see you on the road tonight.',
-      "Don't do anything I wouldn't do. Which, admittedly, leaves you plenty of room.", 'Headlights on, volume up.', 'Eyes on the road, ears on me.', 'Another song down, another block to go.', 'If you can hear me, you are doing it right.'],
-    quips: ['Red means stop, green means go, and yellow means please do not floor it.', 'The city never sleeps, but you could at least blink between songs.', 'Remember, the horn is not a musical instrument. Mostly.', 'Somebody out there is doing ninety in a thirty. Not naming names. Okay, it is probably you.',
-      'The lights are on, the streets are wet with neon, and you have got the best seat in the city.', 'If you are lost, congratulations, you are exploring.', 'Buckle up, hydrate, and keep your hands at ten and two. Or one hand on the wheel, if you are cool. Do not be cool.',
-      'This one goes out to everyone stuck at a red light with nowhere to be.', 'Stay in your lane, drivers. Unless you are drifting. Then stay in the car park.'] } },
-  { id: 'lowkey', name: 'Low Key', synth: 'lowkey', tag: 'slow roads and soft lights', dj: { name: 'Maya', gender: 'f', pitch: 1.3, rate: 0.86,
-    greet: ['Easy does it.', 'Take your time out there.', 'Nowhere to be, nothing to prove.', 'Low Key, keeping it mellow.', 'Hello again, lovely drivers.', 'Stay safe out there, okay?', 'So good to see you on the road tonight.', 'Keep it gentle on the pedals.', 'Windows down if you like.'],
-    quips: ['Breathe in, breathe out, indicate.', 'Drive as if the road were made of glass, and the glass were made of something very soft.', 'The best parking spot is the one you do not have to fight for.', 'Sip your coffee, watch the lights go by.',
+  { id: 'neon', name: 'Neon Drive', synth: 'neon', tag: 'all night, all neon', dayTag: 'all day, all neon', dj: { name: 'DJ Vega', gender: 'm', pitch: 0.78, rate: 1.1,
+    greet: ['☾ Hey night owls.', 'Good to have you out there.', 'Keep it between the lines, drivers.', 'Neon Drive, still rolling.', '☾ Hello night owls, DJ Vega here.', 'Stay safe out there.', '☾ Good to see you on the road tonight.',
+      "Don't do anything I wouldn't do. Which, admittedly, leaves you plenty of room.", '☾ Headlights on, volume up.', 'Eyes on the road, ears on me.', 'Another song down, another block to go.', 'If you can hear me, you are doing it right.', '☀ Good to see you out there in daylight.', '☀ DJ Vega here, squinting at the sun.', '☼ Good morning, drivers.', '☼ Rise and shine, the lights are green somewhere.'],
+    quips: ['Red means stop, green means go, and yellow means please do not floor it.', '☾ The city never sleeps, but you could at least blink between songs.', 'Remember, the horn is not a musical instrument. Mostly.', 'Somebody out there is doing ninety in a thirty. Not naming names. Okay, it is probably you.',
+      '☾ The lights are on, the streets are wet with neon, and you have got the best seat in the city.', 'If you are lost, congratulations, you are exploring.', 'Buckle up, hydrate, and keep your hands at ten and two. Or one hand on the wheel, if you are cool. Do not be cool.',
+      'This one goes out to everyone stuck at a red light with nowhere to be.', 'Stay in your lane, drivers. Unless you are drifting. Then stay in the car park.', '☀ Sunglasses on. Not for style. All right, for style.', '☀ The neon looks better at night, but so do I, so let us make the best of it.', '☼ If you have not had coffee yet, please stay in the right-hand lane.'] } },
+  { id: 'lowkey', name: 'Low Key', synth: 'lowkey', tag: 'slow roads and soft lights', dayTag: 'slow roads and soft songs', dj: { name: 'Maya', gender: 'f', pitch: 1.3, rate: 0.86,
+    greet: ['Easy does it.', 'Take your time out there.', 'Nowhere to be, nothing to prove.', 'Low Key, keeping it mellow.', 'Hello again, lovely drivers.', 'Stay safe out there, okay?', '☾ So good to see you on the road tonight.', 'Keep it gentle on the pedals.', 'Windows down if you like.', '☀ Lovely light out there today.', '☼ Good morning. No need to hurry it.'],
+    quips: ['Breathe in, breathe out, indicate.', 'Drive as if the road were made of glass, and the glass were made of something very soft.', 'The best parking spot is the one you do not have to fight for.', '☾ Sip your coffee, watch the lights go by.',
       'If the person in front of you is slow, they are probably enjoying the song too.', 'Keep a little space between you and the car ahead. Space is a kindness.', 'There is no rush hour in this studio.', 'Remember to look up once in a while. The sky is free.',
-      'Whatever today was, the road is quiet now.'] } },
-  { id: 'cruise', name: 'Night Cruise FM', synth: 'cruise', tag: 'long roads, low lights', dj: { name: 'Cass', gender: 'f', pitch: 0.7, rate: 0.82,
-    greet: ['Night Cruise FM.', 'Still with you out on the interstate.', 'Lean back. We have got a long way to go.', 'This is Cass, riding along.', 'Nothing but road ahead.', 'Set the cruise and stay a while.'],
-    quips: ['Count the lamps if you like. I lost track around four hundred.', 'Somewhere up ahead there is a tunnel, and a different city on the other side of it.', 'Tail lights ahead, headlights behind, and you in the middle of it.',
-      'If you see a rest stop, wave at it for me.', 'Keep it steady. The road is doing most of the work tonight.', 'Next exit: wherever you like.'] } },
+      '☾ Whatever today was, the road is quiet now.', '☀ Find some shade, park under it, listen to one more song.', '☼ The day is still folded up. Open it slowly.'] } },
+  { id: 'cruise', name: 'Night Cruise FM', synth: 'cruise', tag: 'long roads, low lights', dayTag: 'long roads, open skies', dj: { name: 'Cass', gender: 'f', pitch: 0.7, rate: 0.82,
+    greet: ['Night Cruise FM.', 'Still with you out on the interstate.', 'Lean back. We have got a long way to go.', 'This is Cass, riding along.', 'Nothing but road ahead.', 'Set the cruise and stay a while.', '☀ Cass here, on the day shift. Blue sky, long road.'],
+    quips: ['☾ Count the lamps if you like. I lost track around four hundred.', 'Somewhere up ahead there is a tunnel, and a different city on the other side of it.', '☾ Tail lights ahead, headlights behind, and you in the middle of it.',
+      'If you see a rest stop, wave at it for me.', '☾ Keep it steady. The road is doing most of the work tonight.', 'Next exit: wherever you like.', '☀ You can see for miles in this light. Look further ahead than the next car.', '☀ Sun visor down, cruise on. That is the whole plan.'] } },
   { id: 'heavy', name: 'Bonecrusher FM', synth: 'heavy', tag: 'loud, ugly and proud', dj: { name: 'Razor', gender: 'm', pitch: 0.45, rate: 1.12,
     greet: ['Shut up and listen.', 'Oh look, another driver who thinks they can drive.', 'Turn it up or get out.', 'Bonecrusher FM. Try to keep up.', 'You again? Fine.', 'Hands on the wheel, brain optional.', 'Razor here. Do not bother calling in.', 'Still alive out there? Disappointing.'],
     quips: ['If you are going slow, get out of the left lane. I mean it.', 'Your driving is the reason I drink. Which is a lot.', 'That was a song. Maybe learn from it.', 'Nobody asked for your opinion on the weather. Neither did I, but here it is anyway.', 'Parallel parking? Sounds like a you problem.', 'I have seen better steering from a shopping cart.', 'Eyes on the road, you absolute disaster.', 'Crash and I will play a sad song. A very short one.', 'You call that a lane change? I call that an apology waiting to happen.', 'Quiet. Next track.'] } },
@@ -213,10 +214,10 @@ export function createRadio({ audio, weather, settings, onChange }) {
   // what's new in the city: the DJs read the latest big changes out between songs. NEWS is newest first and holds only the last five;
   // each item is read at most once an hour (remembered across reloads), so add a new item at the top and drop the oldest whenever the game changes.
   const NEWS = [
+    { id: 'interstate', text: () => cityName() === 'San Francisco' ? 'The interstate has been rebuilt: proper lanes for getting on and getting off. Use the lane on the right, and use your indicator.' : 'The interstate has been rebuilt from end to end. Proper lanes for getting on and off, new signs, and the bridges at Wrigley and McCormick are open again.' },
     { id: 'airport', text: () => cityName() === 'San Francisco' ? 'The new airport is open. Drive to the departures gate south east of SoMa, hold still for a moment, and you are on a flight to Chicago.' : 'The new airport has opened on the Meigs Field lakefront. Drive to the departures gate, hold still for a moment, and you are on a flight to San Francisco.' },
     { id: 'sf', text: () => 'San Francisco is now on the map. Take the Golden Gate Bridge north to Marin, and follow the arch that says Chicago. Or pick your city from the menu.' },
     { id: 'port', text: () => 'A big container terminal is open out on the lake, with working cranes unloading a container ship and a tanker all day long. Mind the forklifts.' },
-    { id: 'signs', text: () => 'Highway crews have put lamps over every overhead sign, so you can read your exit even in the middle of the night.' },
     { id: 'metro', text: () => 'San Francisco has a two line metro now, and there are more boats moored along Navy Pier.' }
   ];
   const HOUR = 3600 * 1000, HEARD_KEY = 'gridlock-radio-heard';
@@ -225,10 +226,14 @@ export function createRadio({ audio, weather, settings, onChange }) {
   const markHeard = id => { try { const h = heard(); h[id] = Date.now(); localStorage.setItem(HEARD_KEY, JSON.stringify(h)); } catch (e) { /* ignore */ } };
   const cityName = () => (MAP && MAP.city === 'sf') ? 'San Francisco' : 'Chicago';
   const pick = a => a[Math.floor(Math.random() * a.length)];
+  const timely = list => {
+    const h = settings.hour, night = h < 6 || h >= 20.5, morning = h >= 6 && h < 11, ok = list.filter(l => (l[0] === '☾' ? night : l[0] === '☀' ? h >= 7 && h < 19.5 : l[0] === '☼' ? morning : true));
+    return ok.map(l => ('☾☀☼'.includes(l[0]) ? l.slice(2) : l));
+  };
   function script(st, kind) {
-    const dj = st.dj, now = weather.now, o = weather.outlook(), greet = pick(dj.greet), quip = dj.quips && Math.random() < 0.55 ? ' ' + pick(dj.quips) : '';
+    const greets = timely(st.dj.greet), quips = st.dj.quips ? timely(st.dj.quips) : null, dj = { ...st.dj, greet: greets, quips }, now = weather.now, o = weather.outlook(), greet = pick(greets), quip = quips && Math.random() < 0.55 ? ' ' + pick(quips) : '';
     const time = `It's ${timeWords(settings.hour)}.`, cur = `Right now it's ${spoken(now.temp)} in ${cityName()} with ${condWords(now.kind)}.`;
-    const id = `You're listening to ${st.name}, ${st.tag || 'on the air'}.`;
+    const day = settings.hour >= 6.5 && settings.hour < 20, id = `You're listening to ${st.name}, ${(day && st.dayTag) || st.tag || 'on the air'}.`;
     if (kind === 'ident') return `${greet} ${id}${quip}`;
     if (kind === 'quip') return `${greet} ${dj.quips ? pick(dj.quips) : id}`;
     if (kind === 'news') { const n = nextNews(); if (!n) return script(st, 'time'); markHeard(n.id); return `${greet} Here's what's new in the city. ${n.text()}${quip}`; }

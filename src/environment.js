@@ -338,6 +338,7 @@ export function createEnvironment({ scene, camera, hemi, sun, ground, roadsGroup
     setCovered(b) { covered = !!b; },
     get isCovered() { return covered; },
     get snowAccumulation() { return snowAcc; },
+    get groundTint() { return seasonTint; },
     // a plough (or anything else) clears a disc of road: r in world units
     clearSnow(x, z, r = 4) {
       if (snowAcc < 0.04) return;

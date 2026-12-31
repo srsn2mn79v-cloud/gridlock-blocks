@@ -42,7 +42,7 @@ function leafColor(L, ls, out) {
 }
 
 export function createSeasons({ propGroup, env, scene }) {
-  const leafMeshes = (propGroup && propGroup.userData.leafMeshes) || [], trees = (propGroup && propGroup.userData.trees) || [];
+  const twigMeshes = (propGroup && propGroup.userData.twigMeshes) || [], leafMeshes = (propGroup && propGroup.userData.leafMeshes) || [], trees = (propGroup && propGroup.userData.trees) || [];
   // ---- fallen leaves: eight flat leaf-sized quads scattered under each tree, one instanced mesh for the whole city
   let piles = null;
   const PER = 8;
@@ -74,7 +74,7 @@ export function createSeasons({ propGroup, env, scene }) {
     const col = new THREE.Color();
     Object.values(LEAF).forEach(mat => { const L = mat.userData.leaf; mat.color.copy(leafColor(L, ls, col)); });
     // trees go bare in winter; bushes keep their (browned) leaves
-    leafMeshes.forEach(mm => { mm.visible = ls.shown; });
+    leafMeshes.forEach(mm => { mm.visible = ls.shown; }); twigMeshes.forEach(mm => { mm.visible = !ls.shown; });
     // leaves on the ground: from the middle of autumn until the first week of winter is mostly over
     const yp = sea.yp, amt = yp < 0.56 ? 0 : yp < 0.78 ? (yp - 0.56) / 0.22 : yp < 0.9 ? 1 - (yp - 0.78) / 0.12 : 0;
     if (piles) { piles.visible = amt > 0.03; piles.count = Math.round(trees.length * PER * Math.min(1, amt * 1.1)); }
