@@ -161,12 +161,40 @@ function hitVehicle(car, c, nx, nz, overlap) {
 // lights/benches redirect you around them. A destructible prop hit above
 // destroySpeedThreshold breaks instead of blocking, and is returned so the caller can
 // trigger a knockdown/debris effect and stop treating it as solid.
+// The world has some twenty thousand solid shapes. Walls, buildings and barriers never move, so they are filed by 48 u map square once and only the ones
+// around a point are looked at; props, cars and people (which move, or disappear) stay in one short-listed `rest`. The index follows the list by itself:
+// shapes added at the end are filed as they appear, and when something is taken out it is built again.
+const CELL = 48, indexes = new WeakMap(), ck = (i, j) => (i + 4096) * 8192 + j + 4096;
+function boundsOf(c) {
+  let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
+  for (const q of c.footprint) { if (q[0] < x0) x0 = q[0]; if (q[0] > x1) x1 = q[0]; if (q[1] < z0) z0 = q[1]; if (q[1] > z1) z1 = q[1]; }
+  return (c._bb = [x0, x1, z0, z1]);
+}
+const found = [];
+export function collidersNear(list, x, z) {
+  let ix = indexes.get(list);
+  if (!ix || list.length < ix.n || (ix.n && list[ix.n - 1] !== ix.last)) { ix = { n: 0, last: null, cells: new Map(), rest: [] }; indexes.set(list, ix); }
+  while (ix.n < list.length) {
+    const c = ix.last = list[ix.n++];
+    const fixedProp = c.kind === 'prop' && c.instance && c.instance.type !== 'parkedcar' && c.instance.type !== 'stationvehicle' && !c.arena;       // a lamp post, a bin: stays where it is until it is knocked over (and is `destroyed` then)
+    if (!fixedProp && (c.kind !== 'parcel' || !c.footprint)) { ix.rest.push(c); continue; }
+    const r0 = (c.radius || 0) + 6, b = fixedProp ? [c.x - r0, c.x + r0, c.z - r0, c.z + r0] : c._bb || boundsOf(c), M = 4;                       // M: how far a body reaches beyond its own position
+    for (let i = Math.floor((b[0] - M) / CELL); i <= Math.floor((b[1] + M) / CELL); i++) for (let j = Math.floor((b[2] - M) / CELL); j <= Math.floor((b[3] + M) / CELL); j++) { const k = ck(i, j), l = ix.cells.get(k); if (l) l.push(c); else ix.cells.set(k, [c]); }
+  }
+  found.length = 0;
+  const l = ix.cells.get(ck(Math.floor(x / CELL), Math.floor(z / CELL))); if (l) for (let i = 0; i < l.length; i++) found.push(l[i]);
+  for (let i = 0; i < ix.rest.length; i++) { const c = ix.rest[i], dx = c.x - x, dz = c.z - z; if (dx < 24 && dx > -24 && dz < 24 && dz > -24) found.push(c); }
+  return found;
+}
+
 export function resolveCarCollisions(car, colliders, dt = 1 / 60) {
   const destroyedNow = [];
   const carRadius = car.collisionRadius || 1.1;
 
   const exempt = colliders.exempt;        // set by the world: underground (a garage) the city's walls and props are not there; at an open garage door the building lets the car in
-  for (const c of colliders) {
+  const near = collidersNear(colliders, car.x, car.z);
+  for (let q = 0; q < near.length; q++) {
+    const c = near[q];
     if (c.destroyed || !c.blocksCar) continue;
     if (exempt && exempt(car, c)) continue;
 

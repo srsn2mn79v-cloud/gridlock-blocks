@@ -154,10 +154,13 @@ if (/[?&]perf\b/.test(location.search)) console.log('props shared', propShare);
 // so the lamps, their ground pools and the reflectors can follow.
 let nightK = 1;
 const lampLights = [];   // filled once props exist (see below)
+let nightDone = -1, nightRuns = 0;
 function onNight(k) {
   nightK = k;
-  signLampMat.emissiveIntensity = 0.1 + 2.2 * k;
   if (gfx) gfx.setNight(k);
+  if (Math.abs(k - nightDone) < 0.002 && nightRuns++ > 200) return;           // the lamps only have to be told when the light changes (and while everything is still being set up)
+  if (Math.abs(k - nightDone) >= 0.002) nightRuns = 0; nightDone = k;
+  signLampMat.emissiveIntensity = 0.1 + 2.2 * k;
   lampLensMat.emissiveIntensity = 0.05 + 1.05 * nightK;   // one shared lens material for every working lamp
   lampLights.forEach(l => {
     if (l.dead) return;
@@ -246,10 +249,15 @@ function gatherLightSources(car) {
     });
   });
 }
+const _col = new THREE.Color(), dirty = new Set();
+// the studs by 90 u map square: only the nine squares round the player are looked at (there are some fifty thousand of them in the city)
+const studCells = new Map(), sk = (x, z) => (Math.floor(x / 90) + 4096) * 8192 + Math.floor(z / 90) + 4096;
+reflectors.forEach(r => { const k = sk(r.x, r.z), l = studCells.get(k); if (l) l.push(r); else studCells.set(k, [r]); });
+let studsAll = true;
 function updateReflectors(car) {
-  gatherLightSources(car);
-  const _col = new THREE.Color(), dirty = new Set();
-  reflectors.forEach(r => {
+  gatherLightSources(car); dirty.clear();
+  const lists = []; if (studsAll) { lists.push(reflectors); studsAll = false; } else for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) { const l = studCells.get(sk(car.x + i * 90, car.z + j * 90)); if (l) lists.push(l); }
+  lists.forEach(list => list.forEach(r => {
     if (r.last >= 0 && (Math.abs(r.x - car.x) > 90 || Math.abs(r.z - car.z) > 90)) return;
     let boost = 0, tint = null;
     for (let i = 0; i < lightSources.length; i++) {
@@ -271,7 +279,7 @@ function updateReflectors(car) {
       r.last = v; r.tc = tc; _col.copy(r.base).multiplyScalar(v);
       if (tc) { const k = Math.min(1, boost * nightK * 1.5); _tc.set(tc); _col.r += (_tc.r * v * 1.6 - _col.r) * k; _col.g += (_tc.g * v * 1.6 - _col.g) * k; _col.b += (_tc.b * v * 1.6 - _col.b) * k; }
       r.im.setColorAt(r.idx, _col); dirty.add(r.im); }
-  });
+  }));
   dirty.forEach(im => { im.instanceColor.needsUpdate = true; });
 }
 
@@ -300,7 +308,7 @@ propInstances.filter(p => p.type === 'light').forEach(p => {
 // A lamp that has been knocked over goes dark for good: no spotlight, no glow, no lens, and
 // the studs it used to light on the road lose their share of its glow.
 function lampOff(inst) {
-  for (let i = lampDefs.length - 1; i >= 0; i--) if (lampDefs[i].owner === inst) lampDefs.splice(i, 1);
+  for (let i = lampDefs.length - 1; i >= 0; i--) if (lampDefs[i].owner === inst) { lampDefs[i].gone = true; lampDefs.splice(i, 1); }
   const l = lampLights.find(x => x.owner === inst);
   if (l) { l.dead = true; inst.mesh.traverse(o => { if (o.isMesh && o.material === lampLensMat) o.material = deadLampLensMat; }); l.pools.forEach(p => { p.visible = false; p.material.opacity = 0; }); }
   const k = lampXZ.findIndex(x => x.owner === inst);
@@ -317,8 +325,8 @@ for (let i = 0; i < LAMP_POOL; i++) {
 // The pooled spotlights keep their lamp for as long as it stays in range, and a light only changes lamp once it has faded out. (Handing the lights out by
 // distance rank every frame made one jump from lamp to lamp as the order changed: a pool of light that popped on and off, or slid, on the road.)
 function updateLampLights(car, dt = 0.016) {
-  for (const l of lampDefs) l.d = Math.hypot(l.pos.x - car.x, l.pos.z - car.z);
-  const taken = new Set(); lampPool.forEach(sp => { if (sp.userData.lamp && lampDefs.includes(sp.userData.lamp)) taken.add(sp.userData.lamp); else sp.userData.lamp = null; });
+  for (const l of lampDefs) { const dx = l.pos.x - car.x, dz = l.pos.z - car.z; l.d = Math.sqrt(dx * dx + dz * dz); }
+  const taken = new Set(); lampPool.forEach(sp => { if (sp.userData.lamp && !sp.userData.lamp.gone) taken.add(sp.userData.lamp); else sp.userData.lamp = null; });
   const wanted = lampDefs.filter(l => l.d < LAMP_RANGE).sort((a, b) => a.d - b.d).slice(0, LAMP_POOL), want = new Set(wanted);
   const free = wanted.filter(l => !taken.has(l));
   const fk = Math.min(1, dt * 7);
@@ -415,20 +423,23 @@ function breakTrafficLightInst(inst) {
   Object.values(u.halos || {}).forEach(h => { h.visible = false; h.material.opacity = 0; });
   if (u.pedLenses) { u.pedLenses.walk.emissiveIntensity = 0; u.pedLenses.dontWalk.emissiveIntensity = 0; }
 }
+const PHASES = ['red', 'yellow', 'green'];
 function updateTrafficLights() {
-  const now = performance.now();
-  trafficLightProps.forEach(inst => {
-    if (inst.broken) return;
+  const now = performance.now(), fx = camera.position.x, fz = camera.position.z;
+  for (let q = 0; q < trafficLightProps.length; q++) {
+    const inst = trafficLightProps[q]; if (inst.broken) continue;
+    const mp = inst.mesh.position; if (Math.abs(mp.x - fx) > 420 || Math.abs(mp.z - fz) > 420) continue;             // too far off to see
     const lenses = inst.mesh.userData.lenses;
-    if (!lenses) return;
-    const sig = findSignalForApproach(city, inst.signalNode, inst.signalApproach);
+    if (!lenses) continue;
+    const sig = inst._sig !== undefined ? inst._sig : (inst._sig = findSignalForApproach(city, inst.signalNode, inst.signalApproach));
     const phase = sig ? phaseAt(sig, now) : 'green';
+    if (inst._ph === phase) continue; inst._ph = phase;                      // nothing changes between two changes of the light
     const halos = inst.mesh.userData.halos;
-    ['red', 'yellow', 'green'].forEach(k => {
+    for (const k of PHASES) {
       const on = phase === k;
       lenses[k].emissiveIntensity = on ? 2.6 : 0.05;
       if (halos) { halos[k].material.opacity = on ? 0.95 : 0; halos[k].visible = on; }
-    });
+    }
 
     const pedLenses = inst.mesh.userData.pedLenses;
     if (pedLenses) {
@@ -436,7 +447,7 @@ function updateTrafficLights() {
       pedLenses.walk.emissiveIntensity = canWalk ? 1.5 : 0.08;
       pedLenses.dontWalk.emissiveIntensity = canWalk ? 0.08 : 1.5;
     }
-  });
+  }
 }
 
 const sprays = createSprays(scene);
@@ -482,7 +493,7 @@ function respawnCar() {
 const oneWayEdges = (city.roadEdges || []).filter(e => e.oneWay && !e.link).map(e => {
   const a = city.roadNodes[e.from], b = city.roadNodes[e.to];
   const len = Math.hypot(b.x - a.x, b.z - a.z) || 1;
-  return { ax: a.x, az: a.z, bx: b.x, bz: b.z, dirX: (b.x - a.x) / len, dirZ: (b.z - a.z) / len, halfWidth: e.width / 2 - (e.throat ? 2.5 : 0) };
+  return { ax: a.x, az: a.z, bx: b.x, bz: b.z, dirX: (b.x - a.x) / len, dirZ: (b.z - a.z) / len, halfWidth: e.width / 2 - (e.throat ? 2.5 : 0), x0: Math.min(a.x, b.x) - 12, x1: Math.max(a.x, b.x) + 12, z0: Math.min(a.z, b.z) - 12, z1: Math.max(a.z, b.z) + 12 };
 });
 const wrongwayEl = document.getElementById('wrongway');
 let wrongWay = false;
@@ -490,6 +501,7 @@ let wrongWayOffences = 0;
 function updateWrongWay() {
   let onWrongWayEdge = false;
   for (const e of oneWayEdges) {
+    if (car.x < e.x0 || car.x > e.x1 || car.z < e.z0 || car.z > e.z1) continue;
     const dx = car.x - e.ax, dz = car.z - e.az;
     const along = dx * e.dirX + dz * e.dirZ;
     const edgeLen = Math.hypot(e.bx - e.ax, e.bz - e.az);
@@ -608,6 +620,7 @@ const transitMarkers = all => {
   return out;
 };
 const stationMarkers = (all) => (world.mode !== 'city' ? [] : (city.stations || []).filter(st => all || Math.hypot(st.x - car.x, st.z - car.z) < 260).map(st => ({ x: st.door.x, z: st.door.z, color: st.kind === 'hospital' ? '#ff4d4d' : st.kind === 'police' ? '#4a86ff' : st.kind === 'market' ? '#38d96a' : '#ff9a2e', label: st.kind === 'hospital' ? '✚' : st.kind === 'police' ? 'PD' : st.kind === 'market' ? '🛒' : 'FD' })));
+let mapExtra = { route: null, markers: [] }, mapExtraT = -1e9;
 const mapExtras = (all) => { const tx = taxi.mapExtras() || bus.mapExtras(); return { route: races.route() || (tx && tx.route), markers: spreadMarkers((tx ? tx.markers : []).concat(world.mapMarkers(all), races.markers(), fuel.markers(), transitMarkers(all), stationMarkers(all))) }; };
 
 let autoLights = null;   // headlights follow night/day, but only when it actually crosses
@@ -1097,7 +1110,8 @@ function animate() {
   }
 
   if (!window.__freeCam) { if (flight.active) flight.updateCamera(dt); else if (hail.cabCam()) hail.updateCamera(dt); else if (world.onFoot) world.updateCamera(dt); else camRig.update(dt, camBlocked); }
-  minimap.update(focus, [], mapExtras(false));
+  if (performance.now() - mapExtraT > 200) { mapExtraT = performance.now(); mapExtra = mapExtras(false); }        // pins do not need sixty updates a second
+  minimap.update(focus, [], mapExtra);
   fxFrame(dt);
   renderFrame();
   requestAnimationFrame(animate);

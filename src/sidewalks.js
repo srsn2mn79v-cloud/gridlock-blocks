@@ -1,6 +1,7 @@
 // Sidewalks: both the walkable path data pedestrians.js uses and the raised curb mesh
 // drawn to match it. Kept in one file so the two never disagree about where a sidewalk
 // actually is.
+import { segGrid } from './segGrid.js';
 import * as THREE from 'three';
 import { buildEdgesByNode, intersectionClearance, buildHorizontalCurve } from './roadMath.js';
 
@@ -27,7 +28,14 @@ export function hasSidewalks(e) {
 // street.) Other ends — plain bends, dead ends — keep the old small fixed trim.
 // Each segment remembers the road nodes at its two ends (fromNode/toNode) so a crossing
 // built from it can look up the right traffic signal later (pedestrians.js / signals.js).
+// The strips are worked out once per city and handed out as copies: the ground sampler, the drawing and the pedestrians all ask for them.
+const _strips = new WeakMap();
 export function buildSidewalkSegments(cityData, { cut = true } = {}) {
+  let kept = _strips.get(cityData); if (!kept) { kept = makeStrips(cityData); _strips.set(cityData, kept); }
+  kept = kept.map(s => ({ ...s }));
+  return cut ? cutDriveways(kept, cityData.driveways || []) : kept;       // pedestrians and the pavement check use the uncut strips (they walk across a driveway)
+}
+function makeStrips(cityData) {
   const nodes = cityData.roadNodes || {};
   const edgesByNode = buildEdgesByNode(cityData.roadEdges || []);
   const segments = [];
@@ -76,8 +84,7 @@ export function buildSidewalkSegments(cityData, { cut = true } = {}) {
   cutSegs = cutSegs.concat(cutRoads(corners, cityData));
   cutSegs = cutSegs.concat(cutRoads(joinLooseEnds(cutSegs, edgesByNode, nodes, cityData), cityData));
   cutSegs = cutSegs.concat(cutRoads(closeNotches(cutSegs, cityData), cityData));
-  const kept = pruneLonelySidewalks(cutSegs);
-  return cut ? cutDriveways(kept, cityData.driveways || []) : kept;       // pedestrians and the pavement check use the uncut strips (they walk across a driveway)
+  return pruneLonelySidewalks(cutSegs);
 }
 
 
@@ -202,7 +209,7 @@ function groundRoadClearance(cityData) {
   const curves = {};
   for (const id in nodes) { const c = buildHorizontalCurve(id, nodes, by); if (c) curves[id] = c; }
   (cityData.roadEdges || []).forEach(e => {
-    let a = nodes[e.from], b = nodes[e.to]; if (!a || !b || e.structure === 'tunnel') return;
+    let a = nodes[e.from], b = nodes[e.to]; if (!a || !b || e.structure === 'tunnel' || e.link) return;
     if (low(a) !== low(b)) {   // a ramp up to a bridge: its low part (under 1.2 u) still lies on the ground
       const lo = low(a) ? a : b, hi = low(a) ? b : a, t = (1.2 - (lo.elevation || 0)) / ((hi.elevation || 0) - (lo.elevation || 0) || 1);
       const cut = { x: lo.x + (hi.x - lo.x) * t, z: lo.z + (hi.z - lo.z) * t, elevation: 1.2 };
@@ -218,10 +225,11 @@ function groundRoadClearance(cityData) {
     const w = Math.max(...(by[id] || []).map(e => e.width || 0)) / 2;
     for (let i = 0; i < c.samples.length - 1; i++) add(c.samples[i].x, c.samples[i].z, c.samples[i + 1].x, c.samples[i + 1].z, w);
   }
+  const near = segGrid(segs, 1);
   const fn = (x, z) => {
-    let best = Infinity;
-    for (let i = 0; i < segs.length; i++) {
-      const q = segs[i];
+    let best = Infinity; const list = near(x, z);
+    for (let i = 0; i < list.length; i++) {
+      const q = list[i];
       if (x < q.minx - 1 || x > q.maxx + 1 || z < q.minz - 1 || z > q.maxz + 1) continue;
       const t = Math.max(0, Math.min(1, ((x - q.ax) * q.dx + (z - q.az) * q.dz) / q.l2));
       const d = Math.hypot(x - (q.ax + q.dx * t), z - (q.az + q.dz * t)) - q.hw;

@@ -755,7 +755,8 @@ function finishRoads(group) {
     buckets.get(key).geos.push(ng);
     kill.push(o);
   });
-  kill.forEach(o => { group.remove(o); o.geometry.dispose(); });
+  { const gone = new Set(kill); group.children = group.children.filter(o => !gone.has(o)); }                 // (one by one, Object3D.remove() searches the whole list each time: seconds of start-up)
+  kill.forEach(o => { o.parent = null; o.geometry.dispose(); });
   buckets.forEach(b => {
     const m = new THREE.Mesh(mergeGeometries(b.geos, false), b.mat);
     m.receiveShadow = b.shadow; m.castShadow = b.cast;

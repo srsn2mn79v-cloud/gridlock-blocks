@@ -252,6 +252,9 @@ function vcElevationAt(vc, nodeElevation, d) {
   return edgeElev + g * (d - edgeD);
 }
 
+// the same parabola with another length, inside the curve (called for every wheel of every car: no temporary objects)
+const vcBlend = (vc, L, nodeElevation, d) => nodeElevation + (vc.Adiff * L) / 8 + d * (vc.g1 + vc.g2) / 2 + (vc.Adiff / (2 * L)) * d * d;
+
 // Detects a grade change at a 2-edge node and sizes its vertical curve. Independent of
 // whether the node also has a horizontal curve — a straight road can still have a
 // crest/sag, and a horizontal bend can sit on constant grade.
@@ -301,18 +304,14 @@ export function elevationAlongEdge(edge, s, nodes, vcByNode) {
     const sign = vcA.o2Id === edge.to ? 1 : -1;
     const half = Math.min(vcA.Lvc / 2, 0.45 * Len);
     const d = sign * s;
-    if (Math.abs(d) <= half) {
-      elev = vcElevationAt({ ...vcA, Lvc: half * 2 }, A.elevation || 0, d);
-    }
+    if (Math.abs(d) <= half) elev = vcBlend(vcA, half * 2, A.elevation || 0, d);
   }
   const vcB = vcByNode[edge.to];
   if (vcB && (vcB.o2Id === edge.from || vcB.o1Id === edge.from)) {
     const sign = vcB.o2Id === edge.from ? 1 : -1;
     const half = Math.min(vcB.Lvc / 2, 0.45 * Len);
     const d = sign * (Len - s);
-    if (Math.abs(d) <= half) {
-      elev = vcElevationAt({ ...vcB, Lvc: half * 2 }, B.elevation || 0, d);
-    }
+    if (Math.abs(d) <= half) elev = vcBlend(vcB, half * 2, B.elevation || 0, d);
   }
   return elev;
 }
@@ -367,7 +366,8 @@ export function buildBanks(nodes, edgesByNode) {
 }
 // bank at distance s from the edge's `from` node (0 where the edge has no banked ends)
 export function edgeBank(edge, s, len, bankFor) {
-  const a = bankFor[edge.from + '|' + edge.id] || 0, b = bankFor[edge.to + '|' + edge.id] || 0;
+  let k = edge._bk; if (!k || k.src !== bankFor) k = edge._bk = { src: bankFor, a: bankFor[edge.from + '|' + edge.id] || 0, b: bankFor[edge.to + '|' + edge.id] || 0 };
+  const a = k.a, b = k.b; if (!a && !b) return 0;
   return a + (b - a) * Math.max(0, Math.min(1, s / (len || 1)));
 }
 // bank of each sample of a corner (traversal other0 -> node -> other1), blended between the two edges' banks at the trim points

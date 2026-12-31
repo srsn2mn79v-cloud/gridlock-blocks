@@ -1,11 +1,11 @@
 // Knocked-about AI cars (hit by the player, a rival, or each other) slide and spin as free bodies: this keeps them from sliding through
 // walls, buildings, bridge parapets, lamp posts and every other solid thing the player's car bumps into. The same code is run by the
 // `obstacles` check (tools/check.mjs) against every collider in the world.
-import { pointInPolygon, closestPointOnPolygon } from './collision.js';
+import { pointInPolygon, closestPointOnPolygon, collidersNear } from './collision.js';
 
 // k: the free body { x, z, y, vx, vz, wy }, r: its radius, colliders: the collision world. Returns the number of contacts resolved.
-export function resolveKnockAgainstWorld(k, r, colliders) {
-  let hits = 0;
+export function resolveKnockAgainstWorld(k, r, world) {
+  let hits = 0; const colliders = collidersNear(world, k.x, k.z);
   for (let i = 0; i < colliders.length; i++) {
     const c = colliders[i];
     if (c.destroyed || !c.blocksCar || c.kind === 'traffic') continue;

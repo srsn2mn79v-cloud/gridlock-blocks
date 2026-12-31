@@ -533,7 +533,7 @@ async function checkSidewalks() {
   const at = new Map(); byEdge.forEach(e => { [e.from, e.to].forEach(n => at.set(n, (at.get(n) || 0) + 1)); });
   byEdge.forEach(e => { if ((at.get(e.from) <= 1 || at.get(e.to) <= 1) && e.len < STUB_LEN) { const n = city.roadNodes[at.get(e.from) <= 1 ? e.from : e.to]; bad.push('pavement stub of ' + r1(e.len) + ' u goes nowhere @' + r1(n.x) + ',' + r1(n.z)); } });
   // pavement beside a slip road or the interstate: nobody should be walking there
-  const hot = city.roadEdges.filter(e => e.ramp || e.type === 'highway');
+  const hot = city.roadEdges.filter(e => (e.ramp || e.type === 'highway') && !e.throat);      // (the funnel at the end of the interstate ends in an ordinary street junction)
   const hotNodes = new Set(hot.flatMap(e => [e.from, e.to]));
   byEdge.forEach(e => { if (hotNodes.has(e.from) && hotNodes.has(e.to) && e.len < 150) bad.push('pavement between two slip-road nodes @' + r1(city.roadNodes[e.from].x) + ',' + r1(city.roadNodes[e.from].z)); });
   return { name: 'sidewalks', count: segs.length + ' pavement segments (stubs < ' + STUB_LEN + ' u and islands < ' + ISLAND_LEN + ' u are dropped)', bad };

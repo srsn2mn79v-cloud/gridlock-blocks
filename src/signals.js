@@ -26,9 +26,10 @@ export function isApproachClear(signal, nowMs) {
 // real editor export and a hand-written test city work the same way.
 const _sigCache = new WeakMap();
 export function findSignalForApproach(cityData, nodeId, towardNodeId) {
-  let m = _sigCache.get(cityData); if (!m) { m = new Map(); _sigCache.set(cityData, m); }
-  const key = nodeId + '|' + towardNodeId;
-  if (m.has(key)) return m.get(key);
+  let mm = _sigCache.get(cityData); if (!mm) { mm = new Map(); _sigCache.set(cityData, mm); }
+  let m = mm.get(nodeId); if (!m) { m = new Map(); mm.set(nodeId, m); }             // (two small lookups: this is asked for every car and every lamp, every frame)
+  const key = towardNodeId, hit = m.get(key);
+  if (hit !== undefined) return hit;
   const edge = (cityData.roadEdges || []).find(e =>
     (e.from === nodeId && e.to === towardNodeId) || (e.from === towardNodeId && e.to === nodeId)
   );

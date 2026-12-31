@@ -101,12 +101,18 @@ export function createGraphics({ renderer, scene, camera, parcelInstances, groun
       gtao.blendIntensity = 0.85;
       // the normal/depth pre-pass must not see glow quads, halos or other transparent overlays
       gtao.overrideVisibility = function () {
-        const cache = this._visibilityCache;
-        this.scene.traverse(o => {
-          cache.set(o, o.visible);
-          if (o.isPoints || o.isLine || o.isSprite || o.name === 'sky' || (o.material && o.material.transparent)) o.visible = false;
-        });
+        // (this used to walk the whole city twice per frame, tens of thousands of objects, and note every one of them down: half of all the work the game
+        // did, and the garbage it made was the hitch every few seconds. Now: only what is visible, and only what gets hidden is remembered.)
+        const hidden = this._hidden || (this._hidden = []); hidden.length = 0;
+        const visit = o => {
+          if (!o.visible) return;
+          if (o.isPoints || o.isLine || o.isSprite || o.name === 'sky' || (o.material && o.material.transparent)) { o.visible = false; hidden.push(o); return; }
+          if (o.userData.plain) return;                   // a group that holds nothing see-through (roads, buildings)
+          const c = o.children; for (let i = 0; i < c.length; i++) visit(c[i]);
+        };
+        visit(this.scene);
       };
+      gtao.restoreVisibility = function () { const h = this._hidden; for (let i = 0; i < h.length; i++) h[i].visible = true; h.length = 0; };
       composer.addPass(gtao);
     }
     if (state.bloom) {

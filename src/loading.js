@@ -10,20 +10,20 @@
 // on the compositor, so the bar keeps gliding through the blocking work instead of freezing and then jumping.
 const $ = id => document.getElementById(id);
 const t0 = performance.now();
-const KEY = 'gridlock-load-v3';
+const KEY = 'gridlock-load-v4';
 
 // [label, typical seconds]. Order matters: it is the order main.js ticks them in.
 const STAGES = [
-  ['Building the city streets...', 6.1],
-  ['Laying roads...', 11],
-  ['Paving sidewalks...', 12.5],
-  ['Raising buildings and trees...', 1.5],
-  ['Shaping the terrain...', 10.7],
-  ['Placing signs and rivers...', 1.6],
-  ['Adding traffic and pedestrians...', 10.2],
-  ['Setting up the world...', 0.5],
-  ['Tuning the engine...', 0.4],
-  ['Compiling shaders...', 0.8],
+  ['Building the city streets...', 7],
+  ['Laying roads...', 3.9],
+  ['Paving sidewalks...', 0.5],
+  ['Raising buildings and trees...', 1.8],
+  ['Shaping the terrain...', 0.1],
+  ['Placing signs and rivers...', 1.1],
+  ['Adding traffic and pedestrians...', 0.3],
+  ['Setting up the world...', 0.3],
+  ['Tuning the engine...', 0.2],
+  ['Compiling shaders...', 1],
 ];
 const index = new Map(STAGES.map((s, i) => [s[0], i]));
 

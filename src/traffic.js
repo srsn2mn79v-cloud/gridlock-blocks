@@ -851,12 +851,14 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
   const edgeMid = drivable.filter(canSpawn).map(e => { const a = nodes[e.from], b = nodes[e.to]; return a && b ? { e, x: (a.x + b.x) / 2, z: (a.z + b.z) / 2 } : null; }).filter(Boolean);
   let rrIdx = 0;
   function recycleFar(playerCar) {
+    let nearAll = null;
     for (let n = 0; n < 4; n++) {
       const car = cars[rrIdx++ % cars.length];
       if (!car || !car.active || car.knock || car.wreck || car.line) continue;
       const pos = car.mesh.position;
       if (Math.hypot(pos.x - playerCar.x, pos.z - playerCar.z) < 520) continue;
-      const near = edgeMid.filter(m => { const d = Math.hypot(m.x - playerCar.x, m.z - playerCar.z); return d > 60 && d < 420 && (car.type === 'bus' || car.type === 'truck' || car.type === 'fire' || car.type === 'plow' ? m.e.type !== 'local' : true); });
+      if (!nearAll) nearAll = edgeMid.filter(m => { const dx = m.x - playerCar.x, dz = m.z - playerCar.z, d = dx * dx + dz * dz; return d > 3600 && d < 176400; });
+      const near = nearAll.filter(m => (car.type === 'bus' || car.type === 'truck' || car.type === 'fire' || car.type === 'plow' ? m.e.type !== 'local' : true));
       if (!near.length) continue;
       for (let tries = 0; tries < 12; tries++) {
         const m = near[Math.floor(Math.random() * near.length)];
