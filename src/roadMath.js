@@ -21,6 +21,7 @@
 //
 // Same simplified, game-appropriate numbers as the city editor (not an exact
 // civil-engineering spec) — see the editor's comments for the reasoning.
+import { isMain, rightExtra, HALF, LANES } from './hwLanes.js';
 export const designSpeedKmh = { local: 40, avenue: 70, highway: 120 };
 export const frictionAssumed = { local: 0.17, avenue: 0.14, highway: 0.09 };
 // Highway corners are sized for a real sweeping bend (a 90-degree turn at the 60-unit trim
@@ -58,7 +59,7 @@ export function buildEdgesByNode(edges) {
 export function intersectionClearance(nodeId, edge, edgesByNode) {
   let maxHalf = 0;
   (edgesByNode[nodeId] || []).forEach(o => {
-    if (o !== edge) maxHalf = Math.max(maxHalf, (o.width || 9) / 2);
+    if (o !== edge && !o.link) maxHalf = Math.max(maxHalf, (o.width || 9) / 2);
   });
   return maxHalf + 1.5;
 }
@@ -124,8 +125,8 @@ function integrateSpiralOnly(Ls, R, steps) {
 // roads.js / terrain.js need to draw and sample it. Returns null where no real curve is
 // needed (a near-straight pass-through, or a node that isn't a simple 2-way joint).
 export function buildHorizontalCurve(nodeId, nodes, edgesByNode) {
-  const connected = edgesByNode[nodeId] || [];
-  if (connected.length !== 2) return null;
+  const connected = (edgesByNode[nodeId] || []).filter(e => !e.link);       // the ties between the interstate and its slip roads are not roads
+  if (connected.length !== 2 || connected.some(e => e.throat)) return null;
   const n = nodes[nodeId];
   const otherIds = connected.map(e => (e.from === nodeId ? e.to : e.from));
   const o1 = nodes[otherIds[0]], o2 = nodes[otherIds[1]];
@@ -255,7 +256,7 @@ function vcElevationAt(vc, nodeElevation, d) {
 // whether the node also has a horizontal curve — a straight road can still have a
 // crest/sag, and a horizontal bend can sit on constant grade.
 export function computeVerticalCurve(nodeId, nodes, edgesByNode) {
-  const connected = edgesByNode[nodeId] || [];
+  const connected = (edgesByNode[nodeId] || []).filter(e => !e.link);
   if (connected.length !== 2) return null;
   const n = nodes[nodeId];
   const otherIds = connected.map(e => (e.from === nodeId ? e.to : e.from));
@@ -334,7 +335,7 @@ export function curveElevationAt(nodeId, l, trim, nodes, vcByNode) {
 export const BANK_CAP = 0.08, BANK_BASE = 180;         // 4.6 degrees max (8 % cross-fall), 180 u (225 m) baseline
 export function buildBanks(nodes, edgesByNode) {
   const V2 = (designSpeedKmh.highway / 3.6) ** 2, bankFor = {};
-  const hw = id => (edgesByNode[id] || []).filter(e => e.type === 'highway' && !e.ramp);
+  const hw = id => (edgesByNode[id] || []).filter(isMain);
   const other = (e, id) => (e.from === id ? e.to : e.from);
   const walk = (id, e) => {                                  // point BANK_BASE along the interstate away from `id` via `e` (null if it ends sooner)
     let prev = id, via = e, cur = other(e, id), acc = dist(nodes[id].x, nodes[id].z, nodes[cur].x, nodes[cur].z);
@@ -346,10 +347,10 @@ export function buildBanks(nodes, edgesByNode) {
     const a = nodes[prev], b = nodes[cur], d = dist(a.x, a.z, b.x, b.z) || 1, over = acc - BANK_BASE, t = 1 - over / d;
     return { x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t };
   };
-  // a banked carriageway is lifted (see roads.js), so the bank fades out towards every slip road junction, where the carriageway has to meet a
+  // a banked carriageway is lifted (see roads.js), so the bank fades out before the auxiliary lane of every slip road, where the carriageway has to meet a
   // flat ramp: no step, no kerb between the two
-  const rampNodes = Object.keys(nodes).filter(id => (edgesByNode[id] || []).some(e => e.ramp) && (edgesByNode[id] || []).some(e => e.type === 'highway'));
-  const fade = id => { let d = 1e9; for (const r of rampNodes) d = Math.min(d, dist(nodes[id].x, nodes[id].z, nodes[r].x, nodes[r].z)); const k = Math.max(0, Math.min(1, (d - 40) / 110)); return k * k * (3 - 2 * k); };
+  const rampNodes = Object.keys(nodes).filter(id => (edgesByNode[id] || []).some(e => e.ramp || e.throat) && (edgesByNode[id] || []).some(isMain));
+  const fade = id => { let d = 1e9; for (const r of rampNodes) d = Math.min(d, dist(nodes[id].x, nodes[id].z, nodes[r].x, nodes[r].z)); const k = Math.max(0, Math.min(1, (d - 215) / 120)); return k * k * (3 - 2 * k); };
   for (const id in nodes) {
     const es = hw(id); if (es.length !== 2) continue;
     const n = nodes[id], p = walk(id, es[0]), q = walk(id, es[1]); if (!p || !q) continue;
@@ -381,3 +382,54 @@ export function cornerBanks(nodeId, c, edgesByNode, nodes, bankFor) {
   if (!b1 && !b2) return out;
   return c.samples.map(s => b1 + (b2 - b1) * (c.length > 0 ? s.l / c.length : 0));
 }
+
+
+// ---- the true centre line of an edge ------------------------------------------------------------------------------------------------------
+// From node to node, but along the rounded corners instead of across them: the half of the corner at each end that belongs to this edge plus the straight
+// run between. Points are { x, z, y, bank, h (heading from -> to), s (distance along the straight edge the point corresponds to) }.
+// Barriers, bridge decks and the interstate's surface and paint are set out along this, so they follow the curve of the road.
+export function edgeCentreline(e, nodes, edgesByNode, curveInfo, vcByNode, bankFor, step = 4) {
+  const a = nodes[e.from], b = nodes[e.to], L = dist(a.x, a.z, b.x, b.z) || 0.01, out = [];
+  const half = (id, other, atStart) => {
+    const c = curveInfo[id]; if (!c || !c.otherIds.includes(other)) return [];
+    const n = c.samples.length, m = Math.round((n - 1) / 2), first = other === c.otherIds[0], bk = cornerBanks(id, c, edgesByNode, nodes, bankFor || {});
+    let l = []; for (let i = first ? 0 : m; i <= (first ? m : n - 1); i++) l.push(i);
+    // samples run from the first neighbour to the second; this edge leaves the node (atStart) or arrives at it
+    const forward = atStart ? !first : first;                    // does increasing l run along the edge's own direction?
+    if (!forward) l = l.reverse();
+    const kstep = Math.max(1, Math.floor(l.length / Math.max(2, Math.ceil(c.length / 2 / step))));
+    l = l.filter((q, i) => i % kstep === 0 || i === l.length - 1);
+    return l.map(i => { const p = c.samples[i], fromNode = Math.abs(p.l - c.length / 2) / (c.length / 2 || 1) * c.trim;
+      return { x: p.x, z: p.z, y: curveElevationAt(id, p.l, c.trim, nodes, vcByNode), bank: forward ? bk[i] : -bk[i], h: p.heading + (forward ? 0 : Math.PI), s: atStart ? fromNode : L - fromNode }; });
+  };
+  const A = half(e.from, e.to, true), B = half(e.to, e.from, false), t0 = A.length ? curveInfo[e.from].trim : 0, t1 = B.length ? curveInfo[e.to].trim : 0;
+  const h = Math.atan2(b.z - a.z, b.x - a.x), run = L - t0 - t1, n = Math.max(1, Math.round(run / step));
+  out.push(...A);
+  for (let i = A.length ? 1 : 0; i <= n - (B.length ? 1 : 0); i++) { const s = t0 + run * i / n; out.push({ x: a.x + (b.x - a.x) * s / L, z: a.z + (b.z - a.z) * s / L, y: elevationAlongEdge(e, s, nodes, vcByNode), bank: edgeBank(e, s, L, bankFor || {}), h, s }); }
+  out.push(...B);
+  return out;
+}
+
+// The funnel at an end of the interstate: its lanes do not run to the end node (the middle of the street) but to the street's own three lanes on that side.
+// `street` is half the width of that street. Returns { pts: [{x, z, h, w (lane width), hl, hr (pavement left / right of the point)}] }.
+const ST_LANE = 2.8;
+export function throatPath(e, nodes, edgesByNode) {
+  const main = id => (edgesByNode[id] || []).find(isMain), out = !!main(e.to);                  // out: from the street onto the highway
+  const J = nodes[out ? e.from : e.to], Nid = out ? e.to : e.from, N = nodes[Nid], m = main(Nid);
+  if (!m) return null;
+  const o = nodes[m.from === Nid ? m.to : m.from], dir = m.from === Nid ? { x: o.x - N.x, z: o.z - N.z } : { x: N.x - o.x, z: N.z - o.z }, dl = Math.hypot(dir.x, dir.z) || 1, ux = dir.x / dl, uz = dir.z / dl;
+  // at the street end the carriageway sits right of the median line: 1.5 street lanes from the middle of the street
+  const L = dist(J.x, J.z, N.x, N.z), Jx = J.x - uz * ST_LANE * 1.5, Jz = J.z + ux * ST_LANE * 1.5, P0 = out ? { x: Jx, z: Jz } : N, P1 = out ? N : { x: Jx, z: Jz }, pts = [], n = 10;
+  for (let i = 0; i <= n; i++) {
+    const t = i / n, k = out ? t : 1 - t;                          // k: 0 at the street, 1 at the highway
+    const f = easeInOut(t), al = t;                                 // sideways it eases over, lengthways it runs on evenly
+    const bx = P0.x + ux * L * al, bz = P0.z + uz * L * al, ex = P1.x - (P0.x + ux * L), ez = P1.z - (P0.z + uz * L);
+    const w = ST_LANE + (LANES[1] - LANES[0] - ST_LANE) * easeInOut(k);
+    pts.push({ x: bx + ex * f, z: bz + ez * f, w, k, s: L * t, y: 0, half: 4.2 + (HALF - 4.2) * easeInOut(k) });
+  }
+  pts.forEach((p, i) => { const a = pts[Math.max(0, i - 1)], b = pts[Math.min(n, i + 1)]; p.h = Math.atan2(b.z - a.z, b.x - a.x); });
+  if (out) pts[n].h = Math.atan2(uz, ux); else pts[0].h = Math.atan2(uz, ux);
+  return { pts, out, L };
+}
+// pavement to the right of the centre line at distance s along an edge (to the left it is always half the width)
+export const rightHalf = (e, s) => (e.width || 9) / 2 + (e.aux ? rightExtra(e, s) : 0);

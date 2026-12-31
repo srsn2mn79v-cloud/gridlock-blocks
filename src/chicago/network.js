@@ -2,21 +2,20 @@
 // game uses: nodes at every junction, edges between them, bridges where a street has to cross a
 // river or the interstate, and a tidy-up pass (tiny edges merged, dead ends removed).
 import { fitStruct } from '../structFit.js';
+import { WIDTH as HW_WIDTH, RAMP_WIDTH } from '../hwLanes.js';
 import { dist, distToSeg, segInter, nearestOnPoly } from './geom.js';
 
-const HWC = new Set(['hwEnd', 'hwEnd2', 'hwMid']);      // the arterial-class ends of the interstate
+const HWC = new Set(['hwEnd', 'link']);      // pieces that belong to the interstate: the funnel at its ends, and the ties between it and its slip roads (hwLanes.js)
 export const CLASSES = {
-  // widths in world units (1 u = 1.25 m). Interstate: 3.6 m lanes + 3 m shoulders. City roads: 3.5 m lanes (a 3 m lane is legal but too tight for the game's
-  // car collision size and steering), residential 2 x 3.6 m. Express road adds a 1.6 u central divider.
-  // lane 3 m (hw 3.6 m + 3 m shoulders), 1 u = 1.25 m; speedLimit in km/h
-  hw:   { type: 'highway', width: 13.4, lanes: 3, sidewalks: false, oneWay: true, speedLimit: 120, maxGrade: 0.06 },
-  hwEnd: { type: 'avenue', width: 8.4, lanes: 3, sidewalks: false, oneWay: true, speedLimit: 70, maxGrade: 0.06 },   // where the interstate ends: one half of the arterial it flows into
-  hwEnd2: { type: 'avenue', width: 8.4, lanes: 3, sidewalks: false, oneWay: true, speedLimit: 64, maxGrade: 0.06 },   // the last 0.25 mile of the interstate: still 3 lanes (no drop to 2), 40 mph, an arterial road
-  hwMid: { type: 'avenue', width: 8.4, lanes: 3, sidewalks: false, oneWay: true, speedLimit: 80, maxGrade: 0.06 },    // the 0.25 mile before that: 3 lanes, 50 mph
+  // widths in world units (1 u = 1.25 m). Interstate: see hwLanes.js. City roads: 3.5 m lanes (a 3 m lane is legal but too tight for the game's
+  // car collision size and steering), residential 2 x 3.6 m. Express road adds a 1.6 u central divider. speedLimit in km/h
+  hw:   { type: 'highway', width: HW_WIDTH, lanes: 3, sidewalks: false, oneWay: true, speedLimit: 120, maxGrade: 0.06 },
+  hwEnd: { type: 'highway', width: HW_WIDTH, lanes: 3, sidewalks: false, oneWay: true, throat: true, speedLimit: 70, maxGrade: 0.06 },
+  link: { type: 'highway', width: RAMP_WIDTH, lanes: 1, sidewalks: false, oneWay: true, link: true, ramp: true, speedLimit: 90, maxGrade: 0.06 },
   six:  { type: 'avenue',  width: 18.4,   lanes: 3, speedLimit: 120, maxGrade: 0.06 },   // express road (orange)
   four: { type: 'avenue',  width: 16.8, lanes: 3, speedLimit: 70,  maxGrade: 0.06 },   // main arterial (yellow)
   two:  { type: 'local',   width: 8.4,    lanes: 1, speedLimit: 50,  maxGrade: 0.15 },   // residential (black)
-  ramp: { type: 'avenue',  width: 7.7,  lanes: 1, sidewalks: false, ramp: true, oneWay: true, speedLimit: 60, maxGrade: 0.06 }
+  ramp: { type: 'avenue',  width: RAMP_WIDTH,  lanes: 1, sidewalks: false, ramp: true, oneWay: true, speedLimit: 60, maxGrade: 0.06 }
 };
 
 // How a line crosses a barrier: deck vertices at +-d1 (raised to `h`), approach vertices at +-d2 (ground).
@@ -34,7 +33,7 @@ export function buildNetwork(lines, barriers, opts = {}) {
   // ---- 1. bridges: insert deck/approach vertices where a street crosses a barrier ----------------
   lines.forEach(L => {
     L.v = L.pts.map((p, i) => ({ x: p[0], z: p[1], elev: L.elevs ? (L.elevs[i] || 0) : 0 }));   // elevs: a slip road that comes with its own heights (the cloverleaf's loops)
-    if (L.cls === 'ramp') return;
+    if (L.cls === 'ramp' || L.cls === 'link') return;
     // arclength of each vertex
     const s = [0]; for (let i = 1; i < L.v.length; i++) s.push(s[i - 1] + dist([L.v[i - 1].x, L.v[i - 1].z], [L.v[i].x, L.v[i].z]));
     const total = s[s.length - 1];
@@ -46,7 +45,8 @@ export function buildNetwork(lines, barriers, opts = {}) {
       for (let sv = 0; sv <= total; sv += 1) { const p = at0(sv); if (barriers.some(B => B.kind === 'river' && nearestOnPoly(p.x, p.z, B.pts).d < B.half)) { if (w0 === null) w0 = sv; w1 = sv; } }
       if (w0 !== null) {
         const sc = (w0 + w1) / 2, d1 = (w1 - w0) / 2 + 3, g = 0.95 * CLASSES[L.cls].maxGrade, room = Math.min(sc, total - sc) - 4 - d1;
-        if (room > 6) { const h = Math.min(L.lowBridge ? 2.4 : 1.6, room * g); events.push({ sc, B: { kind: 'river' }, prof: { d1, d2: d1 + h / g, h } }); }
+        if (room > 6) { const h = Math.min(L.lowBridge ? 2.4 : 1.6, room * g); // only the middle lifts: on both sides a stretch of ordinary road stands over the water first, with room for the barriers and a queue
+          const mid = Math.max(17, Math.min(26, d1 * 0.44)); events.push({ sc, B: { kind: 'river' }, prof: { d1, d2: d1 + h / g, h, ...(d1 - mid > 9 ? { mid } : {}) } }); }
         else warn('drawbridge has no room for its approaches: ' + L.id);
       }
     } else
@@ -90,8 +90,8 @@ export function buildNetwork(lines, barriers, opts = {}) {
       const { d1, d2, h } = ev.prof;
       if (ev.sc - d2 < 4 || ev.sc + d2 > total - 4) { warn('bridge zone leaves the line: ' + L.id + ' (' + ev.B.kind + ')'); L.pendingTrim = L.pendingTrim || []; L.pendingTrim.push(ev); return; }
       cut.push([ev.sc - d2 - 1, ev.sc + d2 + 1]);
-      [[-d2, 0, false], [-d1, h, true], [d1, h, true], [d2, 0, false]].concat(ev.prof.plat ? [[-ev.prof.plat, h, false], [ev.prof.plat, h, false]] : []).forEach(([o, el, deck]) => {
-        const p = at(ev.sc + o); extra.push({ s: ev.sc + o, x: p.x, z: p.z, elev: el, deck, bridgeId: ev.sc });
+      [[-d2, 0, false], [-d1, h, true], [d1, h, true], [d2, 0, false]].concat(ev.prof.plat ? [[-ev.prof.plat, h, false], [ev.prof.plat, h, false]] : []).concat(ev.prof.mid ? [[-ev.prof.mid, h, true, true], [ev.prof.mid, h, true, true]] : []).forEach(([o, el, deck, mid]) => {
+        const p = at(ev.sc + o); extra.push({ s: ev.sc + o, x: p.x, z: p.z, elev: el, deck, mid: !!mid, bridgeId: ev.sc });
       });
     });
     // keepXZ: vertices a slip road is tied to. Inside a bridge's approach they would be dropped with the rest; they stay, at the height of the slope there.
@@ -194,10 +194,10 @@ export function buildNetwork(lines, barriers, opts = {}) {
     if (L.v.length < 2) return;
     const seq = [];
     for (let i = 0; i < L.v.length; i++) {
-      seq.push({ x: L.v[i].x, z: L.v[i].z, elev: L.v[i].elev, deck: L.v[i].deck });
+      seq.push({ x: L.v[i].x, z: L.v[i].z, elev: L.v[i].elev, deck: L.v[i].deck, mid: L.v[i].mid });
       if (i < L.v.length - 1) L.cuts[i].sort((p, q) => p.t - q.t).forEach(c => seq.push({ x: c.x, z: c.z, elev: c.elev, deck: false, junction: true }));
     }
-    let prev = null;
+    let prev = null, prevMid = false;
     seq.forEach((p, k) => {
       const id = getNode(p.x, p.z, p.elev, p.deck);
       if (L.keepEnds && (k === 0 || k === seq.length - 1)) nodes[id].keep = true;
@@ -206,10 +206,10 @@ export function buildNetwork(lines, barriers, opts = {}) {
         const k2 = prev < id ? prev + '_' + id : id + '_' + prev;
         if (!seen.has(k2 + (L.oneWay ? 'o' : '')) && dd > 0.5) {
           seen.add(k2 + (L.oneWay ? 'o' : ''));
-          edges.push({ from: prev, to: id, line: L, deckEdge: nodes[prev].deck && nodes[id].deck && p.deck });
+          edges.push({ from: prev, to: id, line: L, deckEdge: nodes[prev].deck && nodes[id].deck && p.deck, lift: prevMid && !!p.mid });
         }
       }
-      prev = id;
+      prev = id; prevMid = !!p.mid;
     });
   });
 
@@ -244,7 +244,7 @@ export function buildNetwork(lines, barriers, opts = {}) {
     }
   }
   // remove sliver junctions: of two streets leaving a junction within ~30 degrees of each other, drop the lesser one
-  const RANK = { hw: 9, hwEnd: 9, hwEnd2: 9, hwMid: 9, six: 5, four: 4, two: 2, ramp: 8 };
+  const RANK = { hw: 9, hwEnd: 9, link: 9, six: 5, four: 4, two: 2, ramp: 8 };
   for (let pass = 0; pass < 6; pass++) {
     let removed = false;
     const by = {};

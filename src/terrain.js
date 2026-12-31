@@ -12,6 +12,7 @@ import {
   buildHorizontalCurve, buildEdgesByNode, buildVerticalCurves,
   elevationAlongEdge, curveElevationAt, dist, buildBanks, edgeBank, cornerBanks
 } from './roadMath.js';
+import { rightExtra, LANE_W, isMain } from './hwLanes.js';
 import { buildSidewalkSegments, SIDEWALK_WIDTH } from './sidewalks.js';
 import { createRiverField } from './rivers.js';
 
@@ -33,13 +34,13 @@ export function createGroundSampler(cityData) {
   // would ride a flat slope through what the mesh actually draws as a smooth crest/sag.
   const segments = (cityData.roadEdges || []).map(e => {
     const a = nodes[e.from], b = nodes[e.to];
-    if (!a || !b) return null;
+    if (!a || !b || e.link) return null;                    // a link lies on the auxiliary lane of its carriageway: no surface of its own
     const len = dist(a.x, a.z, b.x, b.z);
     // where the straight ribbon starts/ends: a smoothed bend hands over to the corner ribbon at its trim
     const t0 = curveInfo[e.from] ? curveInfo[e.from].trim : 0, t1 = curveInfo[e.to] ? curveInfo[e.to].trim : 0;
-    const deg = id => (edgesByNode[id] || []).length;
-    const mg = e.width / 2 + 2;
-    return { edge: e, a, b, len, halfWidth: e.width / 2, t0, t1, minx: Math.min(a.x, b.x) - mg, maxx: Math.max(a.x, b.x) + mg, minz: Math.min(a.z, b.z) - mg, maxz: Math.max(a.z, b.z) + mg, junctA: deg(e.from) >= 3, junctB: deg(e.to) >= 3 };
+    const deg = id => (edgesByNode[id] || []).filter(o => !o.link).length;
+    const mg = e.width / 2 + 2 + (e.aux ? LANE_W : 0);
+    return { edge: e, a, b, len, halfWidth: e.width / 2 + (e.throat ? 5 : 0), t0, t1, minx: Math.min(a.x, b.x) - mg, maxx: Math.max(a.x, b.x) + mg, minz: Math.min(a.z, b.z) - mg, maxz: Math.max(a.z, b.z) + mg, junctA: deg(e.from) >= 3, junctB: deg(e.to) >= 3 };
   }).filter(Boolean);
 
   // drawbridge hinges: at each end node of a movable span, the direction along the span (the corner curve there also lifts with the leaf)
@@ -80,8 +81,12 @@ export function createGroundSampler(cityData) {
       const prev = pts[Math.max(0, i - 1)], next = pts[Math.min(pts.length - 1, i + 1)];
       pts[i].heading = Math.atan2(next.z - prev.z, next.x - prev.x);
     }
-    const xs = pts.map(q => q.x), zs = pts.map(q => q.z), m = width / 2 + 4;
-    corners.push({ pts, halfWidth: width / 2, nodeId, minx: Math.min(...xs) - m, maxx: Math.max(...xs) + m, minz: Math.min(...zs) - m, maxz: Math.max(...zs) + m });
+    const xs = pts.map(q => q.x), zs = pts.map(q => q.z), m = width / 2 + 4 + LANE_W;
+    // an interstate bend with an auxiliary lane: that lane's pavement is on the right of the direction of travel. rs = +1 when the samples run that way
+    const eIn = (edgesByNode[nodeId] || []).find(e => isMain(e) && e.to === nodeId), eOut = (edgesByNode[nodeId] || []).find(e => isMain(e) && e.from === nodeId);
+    const aux = eIn && eOut && (eIn.aux || eOut.aux) ? { eIn, eOut, L: dist(nodes[eIn.from].x, nodes[eIn.from].z, nodes[eIn.to].x, nodes[eIn.to].z), rs: eIn.from === c.otherIds[0] ? 1 : -1, trim: c.trim, len: c.length } : null;
+    pts.forEach((q, i) => { q.l = c.samples[i].l; });
+    corners.push({ pts, aux, halfWidth: width / 2, nodeId, minx: Math.min(...xs) - m, maxx: Math.max(...xs) + m, minz: Math.min(...zs) - m, maxz: Math.max(...zs) + m });
   }
 
   // Flat sidewalks (see sidewalks.js): the car rides up over the kerb.
@@ -130,7 +135,9 @@ export function createGroundSampler(cityData) {
       const tt = Math.max(0, Math.min(1, rawT));
       const cx = s.a.x + tt * dx, cz = s.a.z + tt * dz;
       const d = dist(x, z, cx, cz);
-      if (d <= s.halfWidth + 0.15) {
+      // the auxiliary lane: extra pavement on the right of the direction of travel (from -> to) only
+      const onRight = s.edge.aux && (x - cx) * -dz + (z - cz) * dx > 0;
+      if (d <= s.halfWidth + 0.15 || (onRight && d <= s.halfWidth + 0.15 + rightExtra(s.edge, tt * s.len))) {
         let y = elevationAlongEdge(s.edge, tt * s.len, nodes, vcByNode);
         let ramp = false;
         if (s.edge.drawbridge && s.edge.bridgeAngle > 0.01) {          // raised leaves: each is a ramp tilted about its hinge (at the edge's ends); between their tips there is no road
@@ -151,7 +158,7 @@ export function createGroundSampler(cityData) {
       // of sample heights is what made bridges and ramps feel bumpy)
       let bi = -1, bd = Infinity;
       for (let i = 0; i < pts.length; i++) { const d2 = (x - pts[i].x) ** 2 + (z - pts[i].z) ** 2; if (d2 < bd) { bd = d2; bi = i; } }
-      if (bd > (corner.halfWidth + 3) ** 2) continue;
+      if (bd > (corner.halfWidth + 3 + (corner.aux ? LANE_W : 0)) ** 2) continue;
       let best = null;
       for (const [i0, i1] of [[bi - 1, bi], [bi, bi + 1]]) {
         if (i0 < 0 || i1 >= pts.length) continue;
@@ -167,9 +174,15 @@ export function createGroundSampler(cityData) {
       // (Only between two pieces: beyond the first or last sample the straight road takes over.)
       if (!best && bi > 0 && bi < pts.length - 1) {
         const d = Math.sqrt(bd);
-        if (d <= corner.halfWidth + 0.15) best = { d, p0: pts[bi], p1: pts[bi + 1], tc: 0, px: pts[bi].x, pz: pts[bi].z };
+        if (d <= corner.halfWidth + 0.15 + (corner.aux ? LANE_W : 0)) best = { d, p0: pts[bi], p1: pts[bi + 1], tc: 0, px: pts[bi].x, pz: pts[bi].z };
       }
-      if (!best || best.d > corner.halfWidth + 0.15) continue;
+      if (!best) continue;
+      let reach = corner.halfWidth + 0.15;
+      if (corner.aux && best.d > reach) {
+        const q = corner.aux, qx = best.p1.x - best.p0.x, qz = best.p1.z - best.p0.z;
+        if (((x - best.px) * -qz + (z - best.pz) * qx) * q.rs > 0) { const l = best.p0.l + (best.p1.l - best.p0.l) * best.tc, off = (l / q.len * 2 - 1) * q.trim * q.rs; reach += off < 0 ? rightExtra(q.eIn, q.L + off) : rightExtra(q.eOut, off); }
+      }
+      if (best.d > reach) continue;
       const { p0, p1, tc } = best;
       const yc = p0.y + (p1.y - p0.y) * tc, bank = p0.bank + (p1.bank - p0.bank) * tc;
       let y = yc;

@@ -17,9 +17,9 @@
 // the road instead of its lane, and made the "something's ahead of me" check look at
 // the wrong cone entirely.
 import * as THREE from 'three';
-import { HW_DEFAULT, auxLayout, widenInterchanges, edgeWidthAt, LANE_W } from './hwLanes.js';
+import { LANES, AUX, AUX_LAT, DECEL, TAPER, isMain, auxLeft, auxOpen } from './hwLanes.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { buildEdgesByNode, intersectionClearance, buildHorizontalCurve } from './roadMath.js';
+import { buildEdgesByNode, intersectionClearance, buildHorizontalCurve, buildVerticalCurves, elevationAlongEdge, throatPath } from './roadMath.js';
 import { findSignalForApproach, phaseAt } from './signals.js';
 import { computeStopApproaches, stopKey, roadRank } from './junctionRules.js';
 import { createGroundGlow, createHalo, setGlow } from './glow.js';
@@ -88,16 +88,17 @@ function trafficCarMesh(svcType, color) {
   tailPool.position.set(0, 0.07, -hl - 1.3);
   const tailHalos = [-hw, hw].map(x => { const h = createHalo(0xff2a1a, 1.3); h.position.set(x, lampY + 0.05, -hl - 0.1); g.add(h); return h; });
   // Hazard lights: an amber lamp + bloom at each corner, flashed together after a crash.
-  const hazardMat = new THREE.MeshStandardMaterial({ color: 0x1a1a1a, emissive: 0xffa726, emissiveIntensity: 0 });
+  // (the car faces +z, so its left-hand side is +x). The two sides have their own lamps: together they are the hazards, alone the indicators.
+  const sideMat = [0, 1].map(() => new THREE.MeshStandardMaterial({ color: 0x1a1a1a, emissive: 0xffa726, emissiveIntensity: 0 }));
   const hazardHalos = [];
   [[-hw - 0.1, hl], [hw + 0.1, hl], [-hw - 0.1, -hl], [hw + 0.1, -hl]].forEach(([x, z]) => {
-    const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.13, 0.06), hazardMat);
+    const sd = x > 0 ? 0 : 1, lamp = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.13, 0.06), sideMat[sd]);
     lamp.position.set(x, lampY - 0.02, z); g.add(lamp);
     const h = createHalo(0xffa726, 1.3); h.position.set(x, lampY - 0.02, z + Math.sign(z) * 0.1); g.add(h);
-    hazardHalos.push(h);
+    h.userData.sd = sd; hazardHalos.push(h);
   });
   g.add(headPool, tailPool);
-  g.userData.hazardMat = hazardMat;
+  g.userData.sideMat = sideMat;
   g.userData.hazardHalos = hazardHalos;
   g.userData.wheels = body.userData.wheels;
   g.userData.wheelR = body.userData.wheelR || 0.4;
@@ -113,6 +114,13 @@ function trafficCarMesh(svcType, color) {
   lite.visible = false; g.add(lite);
   g.userData.full = full; g.userData.lite = lite;
   return g;
+}
+// which: 0 off, -1 left, 1 right, 2 both (hazards)
+function setBlink(u, which, now) {
+  const on = which !== 0 && Math.floor(now / 330) % 2 === 0, key = on ? which : 0;
+  if (u.blinkKey === key) return; u.blinkKey = key;
+  [0, 1].forEach(sd => { u.sideMat[sd].emissiveIntensity = on && (which === 2 || (which < 0) === (sd === 0)) ? 3 : 0; });
+  u.hazardHalos.forEach(h => { const lit = on && (which === 2 || (which < 0) === (h.userData.sd === 0)); h.material.opacity = lit ? 0.9 : 0; h.visible = lit; });
 }
 const _liteCache = {};
 function liteGeo(type, d) {
@@ -132,19 +140,20 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
   const events = [];   // sound cues for main.js to drain each frame ({t:'honk', x, z, type, seed, angry})
   const nodes = cityData.roadNodes || {};
   const edgesByNode = buildEdgesByNode(cityData.roadEdges || []);
-  // Interchange lanes (hwLanes.js): the right-hand lane of a 4-lane stretch belongs to slip road traffic. globalThis.__hw overrides the rules (tools/check.mjs hwflow); null = off.
-  const HWR = () => (globalThis.__hw === undefined ? HW_DEFAULT : globalThis.__hw);
-  const entryRamps = HWR() ? auxLayout(cityData.roadNodes, cityData.roadEdges || [], HWR()).entryRamps : new Set();
-  if (globalThis.__hw) widenInterchanges(cityData.roadNodes, cityData.roadEdges || [], globalThis.__hw);       // (the experiment widens them here; the game does it when the map is built)
-  const isHw = e => e.type === 'highway' || !!e.interstate;
-  const inAux = car => car.edge.lanes === 4 && car.edge.type === 'highway';
+  const isHw = e => e.type === 'highway' && !e.ramp;              // the interstate itself (its carriageways and the funnels at their ends), see hwLanes.js
+  const degOf = {}; Object.keys(edgesByNode).forEach(id => { degOf[id] = edgesByNode[id].filter(e => !e.link).length; });      // roads meeting at a node (a link is not a road)
+  // the carriageway edge that continues past a node, and the slip roads that lead onto the interstate (their drivers speed up instead of cruising)
+  const mainNext = id => (edgesByNode[id] || []).find(e => isHw(e) && e.from === id && isMain(e));
+  const entryRamps = new Set();
+  (cityData.roadEdges || []).filter(e => e.link && e.entry).forEach(lk => { let id = lk.from; entryRamps.add(lk.id); for (let k = 0; k < 40; k++) { const up = (edgesByNode[id] || []).find(e => e.ramp && !e.link && e.to === id); if (!up || entryRamps.has(up.id)) break; entryRamps.add(up.id); id = up.from; if (degOf[id] > 2) break; } });
   const drivable = (cityData.roadEdges || []).filter(e => !e.ped);          // pedestrian streets (builder) carry no traffic
   // Buses and trucks are too long to take a 9 m side street's corners, so they stay on avenues
   // and highways (spawn there, and prefer those roads at every junction).
   const isWide = e => e.type !== 'local';
+  const canSpawn = e => !e.link && !e.throat && !e.drawbridge;          // never appear on a movable bridge (it may be open), nor on the short connecting pieces
   // streets that end in a dead end are not used for spawning: a car there could only turn round on the spot
   const deadEnd = e => (edgesByNode[e.from] || []).length < 2 || (edgesByNode[e.to] || []).length < 2;
-  const throughEdges = drivable.filter(e => !deadEnd(e));
+  const throughEdges = drivable.filter(e => !deadEnd(e) && canSpawn(e));
   const wideEdges = throughEdges.filter(isWide);
   const edgeFor = type => {
     const heavy = type === 'bus' || type === 'truck' || type === 'fire' || type === 'plow';
@@ -188,13 +197,22 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
     const dx = (B.x - A.x) / full, dz = (B.z - A.z) / full;
     const trimF = curveInfo[from] ? curveInfo[from].trim : 0;
     const trimT = curveInfo[to] ? curveInfo[to].trim : 0;
-    const raw = [];
+    let raw = [];
+    const T = edge.throat ? throatPath(edge, nodes, edgesByNode) : null;
+    if (edge.link) {              // the tie to a slip road runs along the auxiliary lane, not from the middle of the carriageway
+      const nd = edge.entry ? to : from, c = curveInfo[nd], m = c ? c.samples[Math.round((c.samples.length - 1) / 2)] : nodes[nd];
+      const out = (edgesByNode[nd] || []).find(e => isMain(e) && e.from === nd), inn = (edgesByNode[nd] || []).find(e => isMain(e) && e.to === nd), P = out ? nodes[out.to] : nodes[nd], Q = inn ? nodes[inn.from] : nodes[nd];
+      const l = Math.hypot(P.x - Q.x, P.z - Q.z) || 1, q = { x: m.x - (P.z - Q.z) / l * AUX_LAT, z: m.z + (P.x - Q.x) / l * AUX_LAT };
+      raw = edge.entry ? [{ x: A.x, z: A.z }, q] : [q, { x: B.x, z: B.z }];
+    } else if (T) raw = T.pts.map(p => ({ x: p.x, z: p.z }));
+    else {
     curveHalf(from, to, false).forEach(p => raw.push(p));
     if (trimF + trimT < full - 0.5) {
       raw.push({ x: A.x + dx * trimF, z: A.z + dz * trimF });
       raw.push({ x: B.x - dx * trimT, z: B.z - dz * trimT });
     }
     curveHalf(to, from, true).forEach(p => raw.push(p));
+    }
     if (raw.length === 0) { raw.push({ x: A.x, z: A.z }, { x: B.x, z: B.z }); }
     // drop near-duplicate points so every segment has a usable direction
     const pts = [];
@@ -220,10 +238,16 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
       else if (i === n - 1) p.hdg = seg[n - 1];
       else {
         p.hdg = seg[i] + normalizeAngle(seg[i + 1] - seg[i]) / 2;
-        curv[i] = Math.abs(normalizeAngle(seg[i + 1] - seg[i])) / ((segLen[i] + segLen[i + 1]) / 2);
       }
     });
-    const path = { pts, length: acc, curv };
+    // curvature: the heading change over a stretch of a few units, not from one point to the next (two points a few centimetres apart used to read as
+    // a hairpin and every car crept round the corner at walking pace)
+    for (let i = 1; i < n - 1; i++) {
+      let a = i, b = i; while (a > 0 && pts[i].cum - pts[a].cum < 2.5) a--; while (b < n - 1 && pts[b].cum - pts[i].cum < 2.5) b++;
+      let turnBy = 0; for (let j = a + 1; j < b; j++) turnBy += normalizeAngle(seg[j + 1] - seg[j]);
+      curv[i] = Math.abs(turnBy) / Math.max(4, pts[b].cum - pts[a].cum);
+    }
+    const path = { pts, length: acc, curv, edge, from, rev: from !== edge.from, len0: full, throat: T };
     pathCache.set(key, path);
     return path;
   }
@@ -246,13 +270,21 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
     return { x: p0.x + (p1.x - p0.x) * u, z: p0.z + (p1.z - p0.z) * u, heading: h, idx: i };
   }
   // Fastest sensible speed for the bends just ahead (lateral acceleration limit).
+  const AXLE = 1.8;                        // front axle to nose, u
   const LAT_ACC = 6.5 * SPEED_SCALE * SPEED_SCALE;
-  function curveCap(path, idx, s, speed) {
-    const look = 5 + speed * 0.7;
-    let k = Math.max(path.curv[idx - 1] || 0, path.curv[idx] || 0);
-    for (let j = idx + 1; j < path.pts.length && path.pts[j].cum <= s + look; j++) k = Math.max(k, path.curv[j]);
-    return k > 1e-3 ? Math.max(3.5, Math.sqrt(LAT_ACC / k)) : Infinity;
+  const BRAKE_EASY = 6;                    // what a driver uses to slow down for something seen in time, u/s^2
+  function curveCap(car, idx) {
+    const look = car.speed * car.speed / (2 * BRAKE_EASY) + 6; let path = car.path, best = Infinity, base = -car.s, j = Math.max(0, idx - 1);
+    for (let hop = 0; hop < 2; hop++) {
+      for (; j < path.pts.length && path.pts[j].cum + base <= look; j++) if (path.curv[j] > 1e-3) best = Math.min(best, Math.sqrt(LAT_ACC / path.curv[j] + 2 * BRAKE_EASY * Math.max(0, path.pts[j].cum + base - 1)));
+      if (hop || !car.nextEdge || degOf[car.to] >= 3 || path.length + base > look) break;
+      base += path.length; path = pathFor(car.nextEdge, car.to, otherEnd(car.nextEdge, car.to)); j = 0;
+    }
+    return Math.max(4, best);
   }
+  // how high the road is at distance s along a path: the driver's own road, whatever else passes over or under it
+  const vcByNode = buildVerticalCurves(nodes, edgesByNode);
+  function roadY(path, s) { const t = Math.max(0, Math.min(1, s / path.length)); return elevationAlongEdge(path.edge, (path.rev ? 1 - t : t) * path.len0, nodes, vcByNode); }
 
   // Signed lateral distance from the centerline for lane index `i` of `n` lanes, positive
   // toward this file's "right of travel" (see the file header).
@@ -265,10 +297,15 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
   function laneLateral(width, lanes, laneIndex, oneWay) {
     const n = Math.max(1, lanes || 1);
     const i = Math.min(Math.max(0, laneIndex || 0), n - 1);
-    if (oneWay && n === 4 && width > 13.5) return i < 3 ? -width / 2 + (i + 0.5) * LANE_W : 1.5 * LANE_W;      // the interchange lane: the other three keep a normal width, it takes what is left
     return oneWay ? -width / 2 + (i + 0.5) * (width / n) : (i + 0.5) * ((width / 2) / n);
   }
-  const widthOf = car => (car.edge && car.edge.flare && car.path ? edgeWidthAt(car.edge, car.s, car.path.length) : car.width);      // the pavement width under the car (it tapers where the extra lane ends)
+  // where lane i is beside the centre line of the car's road, right here
+  function laneAt(edge, path, s, i) {
+    if (isMain(edge)) return LANES[Math.max(0, Math.min(AUX, i))];
+    if (edge.throat && path.throat) { const P = path.throat.pts, t = Math.max(0, Math.min(1, s / path.length)) * (P.length - 1), a = P[Math.floor(t)], b = P[Math.min(P.length - 1, Math.floor(t) + 1)], f = t - Math.floor(t); return (Math.max(0, Math.min(2, i)) - 1) * (a.w + (b.w - a.w) * f) - 0.15 * (a.k + (b.k - a.k) * f); }
+    return laneLateral(edge.width || 9, Math.max(1, edge.lanes || 1), i, !!edge.oneWay);
+  }
+  const laneLat = car => laneAt(car.edge, car.path, car.s, car.laneIndex);
   function offsetVec(heading, lateral) {
     return { x: -Math.sin(heading) * lateral, z: Math.cos(heading) * lateral };
   }
@@ -281,26 +318,21 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
   // middle, so straight-through traffic doesn't all pile into one lane).
   // Highways / freeways: everybody keeps to the right-hand lane, moves over for the exit they will take (200 m before it),
   // and faster cars use the left lanes to pass, stay there a while, then merge back right.
-  const EXIT_LOOK = 160;      // 200 m (HW_DEFAULT.exitFar when the interchange lane rules are on)
   const hash01 = (seed, str) => { let h = Math.floor(seed * 1e9) >>> 0; for (let i = 0; i < str.length; i++) h = Math.imul(h ^ str.charCodeAt(i), 16777619) >>> 0; return h / 4294967296; };
   const wantsExit = (car, nodeId) => { if (car.seed === undefined) car.seed = Math.random(); return hash01(car.seed, nodeId) < 0.4; };
   const edgeLen = e => { const a = nodes[e.from], b = nodes[e.to]; return Math.hypot(b.x - a.x, b.z - a.z); };
   const hwOptions = (nodeId, fromId) => (edgesByNode[nodeId] || []).filter(e => allowedFrom(e, nodeId) && otherEnd(e, nodeId) !== fromId);
-  const turnSign = (fromId, nodeId, e) => {
-    const a = nodes[fromId], b = nodes[nodeId], c = nodes[otherEnd(e, nodeId)];
-    return normalizeAngle(Math.atan2(c.z - b.z, c.x - b.x) - Math.atan2(b.z - a.z, b.x - a.x));
-  };
-  // the next exit this car is going to take, if it is within 420 u: { dist, right }
+  // the next exit this car is going to take, if it is within 900 u: { dist, node, link }
   function hwExit(car, now) {
     if (car._exT !== undefined && now - car._exT < 500) return car._ex;
     car._exT = now; car._ex = null;
     let d = Math.max(0, (car.path ? car.path.length : 0) - car.s), node = car.to, from = car.from;
     let next = car.nextEdge;
-    for (let k = 0; k < 40 && d < (HWR() ? HWR().exitFar + 120 : 420) && node; k++) {
+    for (let k = 0; k < 40 && d < 900 && node; k++) {
       let ramps, rest;
       if (k === 0 && next) { ramps = next.ramp ? [next] : []; rest = next.ramp ? [] : [next]; }
       else { const o = hwOptions(node, from); ramps = o.filter(e => e.ramp); rest = o.filter(e => !e.ramp); if (ramps.length && rest.length && !wantsExit(car, node)) ramps = []; else if (ramps.length && !rest.length) ramps = ramps.slice(0, 1); }
-      if (ramps.length) { car._ex = { dist: d, right: turnSign(from, node, ramps[0]) >= 0 }; break; }
+      if (ramps.length) { car._ex = { dist: d, node, link: ramps[0] }; break; }
       next = rest.find(e => isHw(e)); if (!next) break;
       d += edgeLen(next); from = node; node = otherEnd(next, node);
       if (k === 0) next = null;
@@ -312,9 +344,9 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
     if (n <= 1) return 0;
     if (car.line) return car.line.tram ? 0 : n - 1;      // bus lines hug the kerb so they can serve the stops; trams run in the lane next to the middle, on the rails
     if (car.edge && isHw(car.edge)) {
-      if (car.prevType === 'highway' && car.laneIndex != null) return Math.min(n - 1, car.laneIndex);
+      if (car.prevType === 'highway' && car.laneIndex != null) return car.laneIndex === AUX && isMain(car.edge) ? AUX : Math.min(n - 1, car.laneIndex);
       if (car.spawnHere) return Math.min(n - 1, n - 1 - Math.floor(Math.pow(car.laneBias === undefined ? Math.random() : car.laneBias, 1.3) * n));
-      return n - 1;       // joining from a ramp: the right-hand lane, then over to its own lane
+      return Math.min(n - 1, car.laneIndex != null && car.prevLanes === n ? car.laneIndex : Math.floor((car.laneBias ?? 0.5) * n));       // from the street into the funnel: stay in lane
     }
     const a = nodes[car.from], b = nodes[car.to];
     const mid = (n - 1) / 2;
@@ -347,13 +379,12 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
     car.stopCleared = false; car.stopArr = null; car.dwell = 0; car.dwellNeeded = 1.0 + Math.random() * 1.2;
     car.crashTimer = 0;
     car.path = pathFor(edge, car.from, car.to);
-    car.s = Math.random() * 0.7 * car.path.length;
+    car.s = Math.random() * 0.7 * car.path.length; car.sig = 0; car.sigT = 0; car.turnSig = 0; car.lc = null; car.tail = null; car.roadH = null; car.stuckT = 0;
     car.pace = 0.93 + Math.random() * 0.17; car.laneBias = Math.random(); car.spawnHere = true; car.prevType = undefined; car.laneIndex = undefined; car.passOff = 0; car._exT = undefined; car.seed = undefined;
     car.targetSpeed *= edge.type === 'highway' ? car.pace : 1;
     car.nextEdge = pickNextEdge(car.to, car.from, car);
     car.laneIndex = chooseLaneIndex(car); car.spawnHere = false; car.homeLane = car.laneIndex; car.laneFrom = null;
-    if (false) { car.passOff = 1 + (car.lanes > 2 && Math.random() < 0.3 ? 1 : 0); car.laneIndex = Math.max(0, car.lanes - 1 - car.passOff); car.passUntil = performance.now() + 3000 + Math.random() * 9000; }
-    car.lat = laneLateral(widthOf(car), car.lanes, car.laneIndex, car.oneWay);
+    car.lat = laneLat(car);
     car.visualHeading = undefined;
     car.avoidOff = 0; car.avoidObs = null; car.conn = null; car.ghost = 0; car.blockedT = 0; car.waitT = 0;
     car.why = ''; car.blockedBy = null; car.hdg = undefined; car.knock = null; car.wreck = false;
@@ -393,7 +424,7 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
       if (!car.knock) {
         car.knock = { x: mesh.position.x, z: mesh.position.z, y: mesh.position.y, yaw: mesh.rotation.y, vx: 0, vz: 0, vy: 0, wy: 0, wr: 0, wp: 0, roll: mesh.rotation.z, pitch: mesh.rotation.x, air: false, restRoll: 0, age: 0 };
       }
-      const k = car.knock;
+      const k = car.knock; k.worst = Math.max(k.worst || 0, dv); k.rest = 0;
       k.vx = vx; k.vz = vz; k.wy += spin;
       if (dv > 4.5) {
         const e = dv - 4.5;
@@ -429,7 +460,7 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
     return car;
   }
   function clearRivals() { rivalPool.forEach(c => { c.rival = null; c.active = false; c.mesh.visible = false; c.knock = null; c.colliders.forEach(k => { k.blocksCar = false; k.x = 1e6; k.z = 1e6; }); }); }
-  const px = o => (o.isPlayer ? o.x : o.mesh.position.x), pz = o => (o.isPlayer ? o.z : o.mesh.position.z);
+  
   // weather: wet or icy roads make every AI car (and the race rivals) slower, gentler on the brakes and gap-keeping longer
   let gripNow = 1; const wxSpeed = () => 0.45 + 0.55 * Math.min(1, gripNow), wxBrake = () => 0.4 + 0.6 * Math.min(1, gripNow);
   function rivalStep(car, dt, now, nbC) {
@@ -669,17 +700,19 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
     const u = Math.max(0, Math.min(1, (s - p0.cum) / Math.max(1e-6, p1.cum - p0.cum)));
     return { x: p0.x + (p1.x - p0.x) * u, z: p0.z + (p1.z - p0.z) * u, heading: p0.h + normalizeAngle(p1.h - p0.h) * u };
   }
+  // Right turns are the tight ones: the arc starts a little before the kerb line and ends a little after it, more so for a long vehicle.
+  const turnRoom = car => (turnKind(car) === 1 ? Math.min(3.2, 1.4 + Math.max(0, car.len - 4) * 0.35) : 0);
   function tryStartConn(car, clrA) {
     const next = car.nextEdge;
     if (!next || turnAngleOf(car) < 0.12) return;
     const toNode = car.to, far = otherEnd(next, toNode);
     const pathB = pathFor(next, toNode, far);
-    const clrB = intersectionClearance(toNode, next, edgesByNode);
+    const clrB = intersectionClearance(toNode, next, edgesByNode) + turnRoom(car);
     if (pathB.length < clrB + 4) return;
     const nn = pickNextEdge(far, toNode, car);
     const lanesB = Math.max(1, next.lanes || 1);
-    const laneB = chooseLaneIndex({ laneBias: car.laneBias, from: toNode, to: far, lanes: lanesB, nextEdge: nn, edge: next, prevType: car.edge && car.edge.type, laneIndex: car.laneIndex, line: car.line });
-    const latB = laneLateral(next.width || 9, lanesB, laneB, !!next.oneWay);
+    const laneB = chooseLaneIndex({ laneBias: car.laneBias, from: toNode, to: far, lanes: lanesB, nextEdge: nn, edge: next, prevType: car.edge && car.edge.type, prevLanes: car.lanes, laneIndex: car.laneIndex, line: car.line });
+    const latB = laneAt(next, pathB, 0, laneB);
     const sA = Math.min(car.path.length, Math.max(0, car.s));
     const a = sampleAt(car.path, sA), oA = offsetVec(a.heading, car.lat);
     // sharp (acute-junction) turns exit further down the new road so the arc isn't a hairpin
@@ -705,8 +738,8 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
       maxCurv = Math.max(maxCurv, Math.abs(normalizeAngle(pts[i].h - pts[i - 1].h)) / d);
     }
     car.conn = {
-      pts, length: acc, cs: 0, endS, latB, laneB, nn, next,
-      cap: maxCurv > 1e-3 ? Math.max(3.5, Math.sqrt(LAT_ACC / maxCurv)) : Infinity
+      pts, length: acc, cs: 0, endS, latB, laneB, nn, next, y0: roadY(car.path, sA), y1: roadY(pathB, endS),
+      cap: maxCurv > 1e-3 ? Math.max(4.5, Math.sqrt(LAT_ACC / maxCurv)) : Infinity
     };
   }
 
@@ -782,9 +815,13 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
     const u = m.userData;
     u.tailMat.emissiveIntensity = 2.6;
     setGlow(u.tailPool, 0.3);
-    const hazardOn = Math.floor(now / 330) % 2 === 0;
-    u.hazardMat.emissiveIntensity = hazardOn ? 3 : 0;
-    u.hazardHalos.forEach(h => { h.material.opacity = hazardOn ? 0.9 : 0; h.visible = hazardOn; });
+    setBlink(u, 2, now);
+    // shaken, not broken: back on the road after a while
+    if (!car.rival) {
+      if (sp < 0.4 && !k.air) k.rest = (k.rest || 0) + dt; else k.rest = 0;
+      const ok = k.restRoll === 0 && Math.abs(k.roll) < 0.3 && (k.worst || 0) < 15 && k.y > -1;
+      if (ok && k.rest > (k.wait || (k.wait = 4 + Math.random() * 4)) && !(playerCar && Math.hypot(k.x - playerCar.x, k.z - playerCar.z) < 4.2 + car.len * 0.3)) { if (rejoin(car, playerCar)) return; k.wait += 5; }
+    }
     // wrecks clear away once the player has left them well behind
     if (!car.rival && playerCar && k.age > 20 && Math.hypot(k.x - playerCar.x, k.z - playerCar.z) > 90) respawnAway(car, playerCar);
   }
@@ -811,7 +848,7 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
 
   // Keep the traffic where the player is: a few cars per frame, any that have been left far behind are moved to a
   // road near (but not on top of) the player, so a bigger pool means a busier street rather than emptier suburbs.
-  const edgeMid = drivable.map(e => { const a = nodes[e.from], b = nodes[e.to]; return a && b ? { e, x: (a.x + b.x) / 2, z: (a.z + b.z) / 2 } : null; }).filter(Boolean);
+  const edgeMid = drivable.filter(canSpawn).map(e => { const a = nodes[e.from], b = nodes[e.to]; return a && b ? { e, x: (a.x + b.x) / 2, z: (a.z + b.z) / 2 } : null; }).filter(Boolean);
   let rrIdx = 0;
   function recycleFar(playerCar) {
     for (let n = 0; n < 4; n++) {
@@ -832,6 +869,141 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
     }
   }
 
+  // --- where the car is going to be ------------------------------------------------------------------------------------------------------------
+  // The point `d` further along the car's own way: round the junction arc it is on, on to the next road, with its place in the lane.
+  function ahead(car, d) {
+    const c = car.conn;
+    if (c) {
+      const q = c.cs + d; if (q <= c.length) { const p = connSample({ pts: c.pts, length: c.length, cs: q }); return p; }
+      const nx = c.next || car.edge, path = c.rejoin ? car.path : pathFor(nx, car.to, otherEnd(nx, car.to)), p = sampleAt(path, c.endS + q - c.length), o = offsetVec(p.heading, c.latB);
+      return { x: p.x + o.x, z: p.z + o.z, heading: p.heading };
+    }
+    const q = car.s + d, L = car.path.length;
+    if (q > L && car.nextEdge && degOf[car.to] < 3) {
+      const nx = car.nextEdge, path = pathFor(nx, car.to, otherEnd(nx, car.to)), p = sampleAt(path, q - L), lat = nx.link || car.edge.link ? (nx.link ? 0 : isMain(nx) ? AUX_LAT : 0) : isHw(nx) || isHw(car.edge) ? laneAt(nx, path, q - L, car.laneIndex) : car.lat, o = offsetVec(p.heading, lat);
+      return { x: p.x + o.x, z: p.z + o.z, heading: p.heading };
+    }
+    const p = sampleAt(car.path, Math.min(q, L)), o = offsetVec(p.heading, car.lat + (car.avoidObs ? car.avoidOff - (car.lat - laneLat(car)) : 0) * Math.min(1, d / 6)), over = Math.max(0, q - L);
+    return { x: p.x + o.x + Math.cos(p.heading) * over, z: p.z + o.z + Math.sin(p.heading) * over, heading: p.heading };
+  }
+  // The body of any other road user as a few circles.
+  const _circ = [];
+  function bodyOf(o) {
+    _circ.length = 0;
+    if (o.walker) { _circ.push([o.x, o.z, 0.6]); return _circ; }
+    if (o.isPlayer) { const fx = Math.cos(o.hdg), fz = Math.sin(o.hdg); [-1.15, 0, 1.15].forEach(k => _circ.push([o.x + fx * k, o.z + fz * k, 1.0])); return _circ; }
+    if (o.colliders && !o.parkedCar) { o.colliders.forEach(c => _circ.push([c.x, c.z, c.radius])); return _circ; }
+    _circ.push([o.mesh.position.x, o.mesh.position.z, (o.wid || 1.8) / 2 + 0.4]); return _circ;
+  }
+  // How far the car can drive before its body touches one of these circles (measured from its front axle), or Infinity.
+  function reachTo(car, o, range) {
+    // (somebody standing at a red light a hand's width inside the arc must not block a turn for good: after a second the driver squeezes past)
+    const body = bodyOf(o), half = (car.wid || 1.8) / 2 + 0.12 - (car.conn && !o.isPlayer ? Math.min(1.1, Math.max(0, (car.waitT || 0) - 1) * 0.45) : 0), y = o.isPlayer ? (o.y || 0) : o.mesh.position.y;
+    if (Math.abs(y - car.mesh.position.y) > 3.2) return Infinity;
+    const list = car._look || (car._look = []); if (!list.length) { const n = Math.ceil(car._range / 1.5); for (let i = 0; i <= n; i++) list.push(ahead(car, i * 1.5)); }
+    for (let i = 0; i < list.length && i * 1.5 <= range; i++) for (const [x, z, r] of body) {
+      const dx = x - list[i].x, dz = z - list[i].z, h = list[i].heading, al = dx * Math.cos(h) + dz * Math.sin(h), la = Math.abs(-dx * Math.sin(h) + dz * Math.cos(h));
+      if (la < half + r * 0.92 && al > -0.4 && al < 1.5 + r) return Math.max(0, i * 1.5 + Math.max(0, al) - r);
+    }
+    return Infinity;
+  }
+
+  // --- the interstate --------------------------------------------------------------------------------------------------------------------------
+  // One decision at a time: which lane do I want, and may I go there? A change of lane is always the same manoeuvre: indicator on, a look, about three
+  // seconds of blinking, then a slow drift across (4 s or so) with the indicator still going. Nobody ever jumps sideways.
+  //   leaving:  over to the right-hand through lane in good time, then into the deceleration lane as soon as it opens; it leads into the slip road
+  //   joining:  along the acceleration lane, up to speed, then left into the right-hand through lane; those already there make room
+  //   passing:  left past someone clearly slower, back again when it is clear
+  function highway(car, nbC, obs, nearest, ch, sh, curX, curZ, dt, now) {
+    const lane = car.laneIndex, inAux = lane === AUX, left = inAux ? auxLeft(car.edge, car.s) : 0, ex = hwExit(car, now); let cap = Infinity;
+    let want = lane, must = false, urgent = false;
+    if (car.homeLane === undefined || car.homeLane > 2) car.homeLane = Math.min(2, lane);
+    if (car.passOff === undefined) car.passOff = 0;
+    const toGore = ex ? ex.dist : Infinity;
+    if (ex && toGore < 330 + (2 - Math.min(2, lane)) * 220) {
+      must = true; urgent = toGore < 90;
+      want = toGore < DECEL + TAPER * 0.45 && toGore > 24 + car.speed * 2.2 && lane >= 2 && auxOpen(car.edge, car.s) > 0.7 ? AUX : 2;          // (too late for a calm change of lane: stay out and take the next exit)
+      const mine = inAux && left > toGore - 6;                       // does this lane lead to that exit?
+      if (inAux) { want = mine ? AUX : 2; if (!mine) { urgent = left < 60; cap = Math.sqrt(2 * 5 * Math.max(0, left - 5)); } }
+      if (toGore < 230 && (!inAux || mine)) cap = Math.sqrt(170 + 2 * 3 * Math.max(0, inAux ? toGore : toGore + 20));                          // down to slip road speed while in the deceleration lane, not before
+    } else if (inAux) {
+      want = 2; must = true; urgent = left < 60;
+      cap = Math.sqrt(2 * 5 * Math.max(0, left - 5));                          // the lane ends: be able to stop in it
+    } else {
+      const still = obs && obs.speed < 1 && nearest < 16 && (obs.isPlayer || obs.crashTimer > 0 || obs.parkedCar);          // something is standing in the lane
+      if (still) { want = lane > 0 && !(car._tryR > now) ? lane - 1 : Math.min(2, lane + 1); if (want === lane) want = lane - 1; must = true; urgent = true; car._pass = now + 6000; }
+      else {
+        if (obs && !obs.isPlayer && nearest < 14 + car.speed && obs.speed < car.targetSpeed * 0.82 && car.passOff < car.homeLane && now > (car.laneT || 0)) { car.passOff++; car.passUntil = now + 10000 + Math.random() * 8000; }
+        else if (car.passOff > 0 && now > (car.passUntil || 0)) { car.passOff--; car.passUntil = now + 8000; }
+        if (now > (car._pass || 0)) want = Math.max(0, car.homeLane - car.passOff);
+      }
+    }
+    // make room for someone who has to come into this lane from the side (a zipper: one at a time)
+    if (!car.lc) for (const o of nbC) {
+      if (o === car || o.isPlayer || !o.mustGo || o.crashTimer > 0 || !o.edge || !isMain(o.edge)) continue;
+      const dx = o.mesh.position.x - curX, dz = o.mesh.position.z - curZ, al = dx * ch + dz * sh, la = car.lat - dx * sh + dz * ch;
+      if (al < (car.len + o.len) / 2 + 1.6 || al > 14 + car.speed * 0.9 || Math.abs(o.mesh.position.y - car.mesh.position.y) > 3) continue;
+      if (Math.abs(la - LANES[Math.min(AUX, lane + (o.sig < 0 ? 1 : -1))] || 0) > 1.6) continue;
+      cap = Math.min(cap, Math.max(o.speed < 2 && (o.waitT || 0) > 2 ? 0 : 3, o.speed - 0.8 + Math.max(0, al - 8) * 0.35));
+      break;
+    }
+    if (car.lc) { car.mustGo = false; return cap; }
+    if (want === lane || now < (car.laneT || 0)) { car.sig = 0; car.sigT = 0; car.mustGo = false; return cap; }
+    const dir = Math.sign(want - lane), tl = lane + dir;
+    if (car.sig !== dir) { car.sig = dir; car.sigT = 0; }
+    car.sigT += dt; car.mustGo = must;
+    // is there a gap? bumper to bumper, ahead and behind, more of it the bigger the difference in speed
+    const target = LANES[tl]; let clear = true, sync = null; const tight = must ? (urgent || (car.waitT || 0) > 3 ? 0.45 : 0.75) : 1;
+    for (const o of nbC) {
+      if (o === car) continue;
+      const ox = px(o), oz = pz(o), dx = ox - curX, dz = oz - curZ, al = dx * ch + dz * sh, la = car.lat - dx * sh + dz * ch;
+      if (Math.abs(la - target) > 2.3 && !(o.lc && o.laneIndex === tl && Math.abs(la - target) < 4.2)) continue;
+      if (Math.abs((o.isPlayer ? (o.y || 0) : o.mesh.position.y) - car.mesh.position.y) > 3) continue;
+      const gap = Math.abs(al) - (car.len + (o.len || 3.6)) / 2, dv = al > 0 ? car.speed - o.speed : o.speed - car.speed;
+      const need = (al > 0 ? 1.8 + car.speed * 0.28 : 2.2 + o.speed * 0.25) * tight + Math.max(0, dv) * (al > 0 ? 1.4 : 2.0) * Math.max(0.6, tight);
+      if (gap < need) clear = false;
+      if (Math.abs(al) < 30 && (!sync || Math.abs(al) < sync.al)) sync = { al: Math.abs(al), a: al, v: o.speed };
+    }
+    if (!clear && must && sync) cap = Math.min(cap, Math.max(3.5, sync.a > 0 ? sync.v - 0.5 : sync.v + (sync.al < 5 ? -1.5 : 2)));         // match the speed of the lane, and drop back or pull ahead to line up with a gap
+    if (clear && car.sigT > (urgent ? 1.5 : 2.8)) {
+      car.lc = { from: car.lat, to: target, t: 0, T: Math.max(3, Math.min(4.8, 2.4 + 34 / Math.max(6, car.speed))) }; car.laneIndex = tl;
+    } else if (!must && car.sigT > 9) { car.sig = 0; car.sigT = 0; car.laneT = now + 7000; car.passOff = Math.max(0, car.passOff - 1); }
+    return cap;
+  }
+
+  // --- after a crash -----------------------------------------------------------------------------------------------------------------------------
+  // A car that is still on its wheels pulls itself together after a few seconds and drives back to its lane: an arc from where it stands to a point on
+  // the nearest road, in the direction it is more or less facing. A car on its side, or one that was hit really hard, stays a wreck until the player has gone.
+  function rejoin(car, playerCar) {
+    const k = car.knock, hx = Math.sin(k.yaw), hz = Math.cos(k.yaw); let best = null;
+    for (const e of drivable) {
+      if (e.link || e.throat || (e.drawbridge && e.bridgeStop)) continue; const a = nodes[e.from], b = nodes[e.to]; if (!a || !b) continue;
+      if (Math.min(a.x, b.x) - 25 > k.x || Math.max(a.x, b.x) + 25 < k.x || Math.min(a.z, b.z) - 25 > k.z || Math.max(a.z, b.z) + 25 < k.z) continue;
+      const L = Math.hypot(b.x - a.x, b.z - a.z) || 1, ux = (b.x - a.x) / L, uz = (b.z - a.z) / L, t = (k.x - a.x) * ux + (k.z - a.z) * uz;
+      if (t < 2 || t > L - 2 || L < 24) continue;
+      const d = Math.abs((k.x - a.x) * uz - (k.z - a.z) * ux); if (d > (e.width || 9) / 2 + 9 || Math.abs(roadY(pathFor(e, e.from, e.to), t) - k.y) > 1.5) continue;
+      const dot = ux * hx + uz * hz, rev = !e.oneWay && dot < 0, sc = d + (e.oneWay && dot < -0.2 ? 30 : 0); if (!best || sc < best.sc) best = { sc, e, rev, t: rev ? L - t : t, L };
+    }
+    if (!best) return false;
+    const from = best.rev ? best.e.to : best.e.from, to = best.rev ? best.e.from : best.e.to, path = pathFor(best.e, from, to), lanes = Math.max(1, best.e.lanes || 1), end = Math.min(path.length - 1, best.t * path.length / best.L + 11 + car.len * 0.5);
+    if (end < best.t + 5) return false;
+    const p = sampleAt(path, end), side = -(k.x - p.x) * Math.sin(p.heading) + (k.z - p.z) * Math.cos(p.heading); let li = 0, bd = 1e9;
+    for (let i = 0; i < lanes; i++) { const d = Math.abs(laneAt(best.e, path, end, i) - side); if (d < bd) { bd = d; li = i; } }
+    const lat = laneAt(best.e, path, end, li), o = offsetVec(p.heading, lat), P0 = { x: k.x, z: k.z }, P3 = { x: p.x + o.x, z: p.z + o.z }, h0 = Math.atan2(hz, hx), c = Math.hypot(P3.x - P0.x, P3.z - P0.z) * 0.45, pts = []; let acc = 0;
+    for (let i = 0; i <= 18; i++) {
+      const t = i / 18, u = 1 - t, X1 = P0.x + hx * c, Z1 = P0.z + hz * c, X2 = P3.x - Math.cos(p.heading) * c, Z2 = P3.z - Math.sin(p.heading) * c;
+      const x = u * u * u * P0.x + 3 * u * u * t * X1 + 3 * u * t * t * X2 + t * t * t * P3.x, z = u * u * u * P0.z + 3 * u * u * t * Z1 + 3 * u * t * t * Z2 + t * t * t * P3.z;
+      if (i) acc += Math.hypot(x - pts[i - 1].x, z - pts[i - 1].z); pts.push({ x, z, h: h0, cum: acc });
+    }
+    for (let i = 1; i < 19; i++) pts[i].h = Math.atan2(pts[i].z - pts[i - 1].z, pts[i].x - pts[i - 1].x);
+    const yaw = k.yaw, y = k.y, seed = car.seed; place(car, best.e, best.rev);
+    car.s = end; car.laneIndex = li; car.homeLane = li; car.lat = lat; car.seed = seed; car.crashTimer = 0; car.wreck = false; car.knock = null;
+    car.visualHeading = Math.atan2(Math.cos(yaw), Math.sin(yaw)); car.mesh.position.set(k.x, y, k.z);
+    car.conn = { pts, length: acc, cs: 0, endS: end, latB: lat, laneB: li, nn: car.nextEdge, next: null, rejoin: true, cap: 4.5, y0: y, y1: roadY(path, end) };
+    car.sig = 0; void playerCar; return true;
+  }
+
+  const px = o => (o.isPlayer ? o.x : o.mesh.position.x), pz = o => (o.isPlayer ? o.z : o.mesh.position.z);
   function update(dt, playerCar, walker) {
     walkerPos = walker || null; walkerHit.on = false;
     if (walkerPos) { walkerObs.x = walkerPos.x; walkerObs.z = walkerPos.z; walkerObs.y = walkerPos.y || 0; } else { walkerObs.x = walkerObs.z = 1e6; }
@@ -842,7 +1014,7 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
     const act = cars.filter(c => c.active).concat(rivalPool.filter(c => c.rival));
     if (clearZone && playerCar) for (const c of act) { if (!c.rival && c.mesh.position.x < 9e4 && inClear(c.mesh.position.x, c.mesh.position.z) && !c.knock) respawnAway(c, playerCar); }
     if (playerCar) {
-      playerObs.x = under ? 1e6 : playerCar.x; playerObs.z = under ? 1e6 : playerCar.z; playerObs.speed = Math.abs(playerCar.speed || 0);
+      playerObs.x = under ? 1e6 : playerCar.x; playerObs.z = under ? 1e6 : playerCar.z; playerObs.y = playerCar.y || 0; playerObs.yaw = playerCar.heading; playerObs.speed = Math.hypot(playerCar.vx || 0, playerCar.vz || 0) || Math.abs(playerCar.speed || 0);
       playerObs.hdg = Math.atan2(Math.cos(playerCar.heading), Math.sin(playerCar.heading));
     }
     // spatial grid (48-unit cells): every neighbour query below only looks at the 3x3 cells around the car, so the cost grows
@@ -854,8 +1026,6 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
       for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) { const l = grid.get((cx + a) * 10007 + cz + b); if (l) for (let i = 0; i < l.length; i++) out.push(l[i]); }
       return out;
     };
-    const px = o => (o.isPlayer ? o.x : o.mesh.position.x), pz = o => (o.isPlayer ? o.z : o.mesh.position.z);
-
     act.forEach(car => {
       if (car.svc && car.svc !== 'plow') {
         car.sirenT = (car.sirenT ?? 30) - dt;
@@ -879,18 +1049,21 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
       const a = nodes[car.from], b = nodes[car.to];
       if (!a || !b) return;
       if (car.knock) { updateKnocked(car, dt, now, playerCar); return; }
+      if (car.edge.drawbridge && car.edge.bridgeAngle > 0.03 && lastPlayer) { respawnAway(car, lastPlayer); return; }             // (the leaves wait for the traffic, so nobody should be here)
       const len = car.path.length;
       const conn = car.conn;
       const here = conn ? connSample(conn) : sampleAt(car.path, car.s);
       const heading = here.heading;
       const ch = Math.cos(heading), sh = Math.sin(heading);
       const off0 = offsetVec(heading, conn ? 0 : car.lat);
-      const curX = here.x + off0.x, curZ = here.z + off0.z;
+      const curX = car.tail ? car.mesh.position.x : here.x + off0.x, curZ = car.tail ? car.mesh.position.z : here.z + off0.z;      // the middle of the body; for a long vehicle that lies behind its front axle
+      car._look = null; car._range = 9 + car.speed * car.speed / 22;
+      const hw = !conn && isMain(car.edge);
 
       let desiredSpeed = car.targetSpeed * wxSpeed(), cause = '';      // `cause` = which rule is holding the car below its target (read by tools/brake_audit.mjs and the traffic check)
       car.why = '';
       const distToNode = conn ? 0 : len - car.s;
-      const isJunction = (edgesByNode[car.to] || []).length >= 3;
+      const isJunction = degOf[car.to] >= 3;
       const clr = clrOf(car);
       const lineDist = clr + 3.7;
       const hold = (toStop, why) => {
@@ -915,18 +1088,19 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
       }
 
       // curvature: slow for bends
-      { const cc = conn ? conn.cap : curveCap(car.path, here.idx, car.s, car.speed); if (cc < desiredSpeed) { desiredSpeed = cc; cause = conn ? 'junction-curve' : 'curve'; } }
-      // A slip road merging into / leaving the interstate is a merge, not a turn: nobody slows to walking pace for it
-      const hwMerge = car.nextEdge && (edgesByNode[car.to] || []).every(o => isHw(o) || o.ramp) && (isHw(car.edge) || car.edge.ramp) && (isHw(car.nextEdge) || car.nextEdge.ramp) && turnAngleOf(car) < 0.7;
-      if (!conn && car.nextEdge && !hwMerge && (edgesByNode[car.to] || []).length >= 3 && turnAngleOf(car) > 0.12) {
-        const cap = Math.max(3.5, Math.sqrt(LAT_ACC * (3 + clrOf(car) * 0.8)));
-        { const tc = cap + Math.max(0, distToNode - clrOf(car)) * 1.5; if (tc < desiredSpeed) { desiredSpeed = tc; cause = 'turn'; } }
+      { const cc = conn ? conn.cap : curveCap(car, here.idx); if (cc < desiredSpeed) { desiredSpeed = cc; cause = conn ? 'junction-curve' : 'curve'; } }
+      if (!conn && car.nextEdge && isJunction && turnAngleOf(car) > 0.12) {
+        const cap = Math.max(4.5, Math.sqrt(LAT_ACC * (2.2 + clrOf(car) * 0.75)));
+        { const tc = Math.sqrt(cap * cap + 2 * BRAKE_EASY * Math.max(0, distToNode - clrOf(car))); if (tc < desiredSpeed) { desiredSpeed = tc; cause = 'turn'; } }
       }
+      // indicators in town: on for the last stretch before a turn, and through it
+      if (!hw) { car.sig = 0; car.lc = null; car.turnSig = conn ? (conn.rejoin ? 0 : conn.kind || 0) : isJunction && distToNode < 38 ? turnKind(car) : 0; } else car.turnSig = 0;
 
       // The drawbridge: while its gates are down or its leaves are up, cars wait at the gates (5 u before the leaf hinge)
-      if (!conn && car.edge && bridgeNodes.has(car.to) && bridgeNodes.get(car.to).bridgeStop && !car.edge.drawbridge) {
-        const toStop = distToNode - 5.5;
-        if (toStop > -1.5) hold(toStop, 'bridge');
+      if (!conn && car.edge && !car.edge.drawbridge) {
+        const B = bridgeNodes.get(car.to), nx = !B && car.nextEdge && distToNode < 40 ? otherEnd(car.nextEdge, car.to) : null, B2 = nx && bridgeNodes.get(nx);
+        if (B && B.bridgeStop) { const toStop = distToNode - (B.gateBack || 5) - car.len / 2 - 0.6; if (toStop > -2.5) hold(Math.max(0, toStop), 'bridge'); else if (distToNode > 1) hold(Math.max(0, distToNode - car.len / 2 - 0.6), 'bridge'); }
+        else if (B2 && B2.bridgeStop && !car.nextEdge.drawbridge) { const toStop = distToNode + edgeLen(car.nextEdge) - (B2.gateBack || 5) - car.len / 2 - 0.6; if (toStop > -2.5) hold(Math.max(0, toStop), 'bridge'); }
       }
 
       // Traffic signal / stop sign at the node this car is heading into.
@@ -996,10 +1170,18 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
       // What's physically ahead? (player or other cars; heading-aware so oncoming and crossing
       // traffic don't count as "in my lane"). Look-ahead grows with speed.
       let nearest = Infinity, obs = null, obsLat = 0;
-      const range = 9 + car.len * 0.5 + car.speed * 1.0;
+      const range = 9 + car.len * 0.5 + car.speed * 1.0, front = Math.max(0, car.len / 2 - AXLE) , nose = Math.min(car.len / 2, AXLE);
       for (const o of nbC) {
-        if (o === car) continue;
+        if (o === car || (o === car.skip && now < car.skipT)) continue;
         if (!o.isPlayer && car.ghost > 0) continue;
+        // The player, a wreck, and anybody at all while turning: would my body touch theirs on the way I am about to drive?
+        if (o.isPlayer || o.crashTimer > 0 || o.parkedCar || conn) {
+          const ox = px(o) - curX, oz = pz(o) - curZ, dd = ox * ox + oz * oz, rg = car._range + car.len; if (dd > (rg + 6) * (rg + 6)) continue;
+          if (conn && !o.isPlayer && o.blockedBy === car && (o._ai || 0) > (car._ai || 0)) continue;                    // each waits for the other: one of them goes
+          const r = reachTo(car, o, car._range);
+          if (r < Infinity) { const d = r - nose + 3.4; if (d < nearest) { nearest = d; obs = o; obsLat = -ox * sh + oz * ch; } }
+          if (o.isPlayer && o.speed > 1.2 && !conn) { /* a moving player is also followed by the ordinary rule below */ } else continue;
+        }
         if (o === car.avoidObs) continue;
         const dx = px(o) - curX, dz = pz(o) - curZ;
         const ahead = dx * ch + dz * sh;
@@ -1010,55 +1192,16 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
         let hit;
         const oLen = o.isPlayer ? (o.len || 3.6) : o.len, oWid = o.isPlayer ? (o.wid || 1.9) : o.wid;
         const latThr = (car.wid + oWid) / 2 + 0.15;
-        if (o.isPlayer && o.speed < 1.2) hit = al < latThr + 0.1;
-        else if (rel > 0.5) hit = al < latThr;
+        if (rel > 0.5) hit = al < latThr;
         else if (rel < -0.3) hit = al < 1.4;
         else hit = ahead < 5.5 + (car.len - 3.4) * 0.4 && al < 1.7;
         if (!hit) continue;
-        if (car.laneFrom != null && isHw(car.edge) && ahead < (car.len + oLen) / 2 + 2.5 && al > 0.5) {   // beside us in the middle of a lane change: go back, don't stand on the brakes
-          if (car.laneIndex !== car.laneFrom) { car.laneIndex = car.laneFrom; car.laneT = now + 5000; }
-          continue;
-        }
+        if (car.lc && ahead < (car.len + oLen) / 2 + 0.5 && al > 1.0) continue;                 // alongside in the middle of a change of lane: that gap was checked
         const d = Math.hypot(dx, dz) - (car.len + oLen) / 2 + 3.5;   // bumper-to-bumper distance, expressed like the old centre-to-centre one
         if (d < nearest) { nearest = d; obs = o; obsLat = lat; }
       }
       car.blockedBy = obs && !obs.isPlayer ? obs : (obs ? playerObs : null);
-      if (!globalThis.__noHw && !car.conn && isHw(car.edge) && car.lanes > 1 && !car.avoidObs) {
-        const HR = HWR(), n = car.lanes, right = n - 1, ex = hwExit(car, now), exitNear = ex && ex.dist < (HR ? HR.exitFar : EXIT_LOOK), urgent = HR && ex && ex.dist < HR.exitNear;
-        if (car.passOff === undefined) car.passOff = 0;
-        if (car.homeLane === undefined || car.homeLane > right) car.homeLane = Math.min(right, car.laneIndex);
-        let want;
-        if (exitNear) { want = ex.right ? right : 0; }
-        else {
-          // each car has a home lane (spread over all of them). It only moves left to get past something clearly slower,
-          // and drifts back home after a good while - no changing lanes just because it can.
-          if (obs && !obs.isPlayer && car.passOff < car.homeLane && nearest < 22 && obs.speed < car.targetSpeed * 0.8 && car.speed > 2 && now > (car.laneT || 0)) {
-            car.passOff++; car.passUntil = now + 9000 + Math.random() * 9000;
-          } else if (car.passOff > 0 && now > (car.passUntil || 0) && now > (car.laneT || 0)) { car.passOff--; car.passUntil = now + 6000; }
-          want = Math.max(0, car.homeLane - car.passOff);
-        }
-        if (HR && n >= 3 && !exitNear && (n === 4 ? !(car.joined && inAux(car)) : inAux(car))) want = Math.min(want, right - (n === 4 ? 1 : 1));       // the extra (right-hand) lane belongs to the slip road traffic
-        if (HR && car.joined && !car.hwJoin && !inAux(car)) car.joined = false;
-        if (car.hwJoin > 0) car.hwJoin -= Math.max(0, car.speed) * dt;
-        if (want !== car.laneIndex && now > (car.laneT || 0) && !(car.hwJoin > 0)) {
-          const step = want > car.laneIndex ? 1 : -1, tl = car.laneIndex + step;
-          const side = laneLateral(car.width, n, tl, true) - car.lat;
-          let clear = true, sv = 0, sn = 0;
-          for (const o of nb) {
-            if (o === car) continue;
-            const dx = px(o) - curX, dz = pz(o) - curZ, ahead = dx * ch + dz * sh, lat = -dx * sh + dz * ch;
-            if (HR) {       // a gap that scales with the speed difference: less room is needed when the cars are matched in speed
-              const rearG = (urgent ? 3.5 : 4.5) + Math.max(0, o.speed - car.speed) * 1.0, frontG = (urgent ? 5 : 6) + Math.max(0, car.speed - o.speed) * 1.0;
-              if (ahead > -rearG && ahead < frontG && Math.abs(lat - side) < 3.0) { clear = false; break; }
-              if (Math.abs(lat - side) < 3.0 && ahead > -40 && ahead < 40) { sv += o.speed; sn++; }
-            } else if (ahead > -12 - (o.speed > car.speed ? (o.speed - car.speed) * 1.5 : 0) && ahead < 14 + Math.max(0, car.speed - o.speed) * 1.8 && Math.abs(lat - side) < 3.0) { clear = false; break; }
-          }
-          if (!clear && HR && sn) { car.syncV = sv / sn; car.syncUntil = now + 1500; }      // blocked: match the speed of the lane we want, so a gap can open up
-          if (clear) { car.laneFrom = car.laneIndex; car.laneIndex = tl; car.laneT = now + (HR ? (urgent || (car.joined && inAux(car)) ? 1200 : 2500) : 4500); }
-          else { car.laneT = now + 700; if (!exitNear && step < 0) car.passOff = Math.max(0, car.passOff - 1); }
-        }
-      }
-      if (HWR() && car.syncUntil > now && car.syncV !== undefined && car.speed > car.syncV + 1) desiredSpeed = Math.min(desiredSpeed, Math.max(2, car.syncV + 1));
+      if (hw) { const cap = highway(car, nbC, obs, nearest, ch, sh, curX, curZ, dt, now); if (cap < desiredSpeed) { desiredSpeed = cap; cause = 'lane'; if (cap < 0.6 && !car.why) car.why = 'merge'; } } else car.mustGo = false;
       if (obs) {
         const cap = Math.sqrt(car.veh.brake * 1.1 * Math.max(0, nearest - 5.0));
         if (cap < desiredSpeed) { desiredSpeed = cap; cause = 'car'; if (cap < 0.6 && !car.why) car.why = 'ahead'; }
@@ -1070,22 +1213,22 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
         const o = car.avoidObs;
         const dx = px(o) - curX, dz = pz(o) - curZ;
         const ahead = dx * ch + dz * sh;
-        if ((!o.isPlayer && !o.active) || ahead < -4 || o.speed > 2.0) { car.avoidObs = null; car.avoidOff = 0; }
-        else desiredSpeed = Math.min(desiredSpeed, 3.0);
-      } else if (obs && nearest < 12 && car.speed < 1.5 && car.waitT > 1.5 && distToNode > 18 &&
+        if ((!o.isPlayer && !o.active) || ahead < -(car.len + (o.len || 3.6)) / 2 - 1 || o.speed > 2.0 || isMain(car.edge)) { car.avoidObs = null; car.avoidOff = 0; }
+        else desiredSpeed = Math.min(desiredSpeed, Math.abs(car.lat - laneLat(car) - car.avoidOff) > 0.7 ? 1.6 : 3.2);
+      } else if (obs && nearest < 12 && car.speed < 1.5 && car.waitT > 1.5 && distToNode > 18 && !hw && !conn &&
                  !(distToNode < 130 && (sig || (car.edge && stopSet.has(stopKey(car.to, car.edge.id))))) &&          // a queue at a signal or stop sign: wait in line, never pull out and pass
                  !(car.edge && car.edge.type !== 'highway' && car.lanes <= 1 && distToNode < 130 && isJunction) &&
-                 (obs.isPlayer ? obs.speed < 0.6 : (obs.crashTimer > 0 && obs.speed < 0.6)) && !car.why.match(/sig|stop|box/)) {
-        const laneLat = laneLateral(widthOf(car), car.lanes, car.laneIndex, car.oneWay);
-        const halfW = car.width / 2 - 0.9;
-        let need = Math.max(0.8, 2.4 - Math.abs(obsLat));
+                 (obs.isPlayer ? obs.speed < 0.6 && !obs.walker : (obs.crashTimer > 0 && obs.speed < 0.6)) && !car.why.match(/sig|stop|box/)) {
+        const lane0 = laneLat(car), halfW = car.width / 2 - 0.9;
+        const yaw0 = (obs.hdg ?? heading) - heading, oHalf = Math.abs(Math.sin(yaw0)) * (obs.len || 3.6) / 2 + Math.abs(Math.cos(yaw0)) * (obs.wid || 1.9) / 2;      // how wide it is, seen from here
+        let need = Math.max(0.8, car.wid / 2 + oHalf + 0.55 - Math.abs(obsLat));
         if (obs.parkedCar) {            // a shoved parked car can lie across the lane: pass it by its real half width on that side, plus the car's own half width and a gap
           const yy = obs.knock.yaw, ox = Math.sin(yy), oz = Math.cos(yy), dot = Math.abs(ox * ch + oz * sh), crs = Math.abs(ox * sh - oz * ch);
           need = Math.max(0.8, car.wid / 2 + crs * obs.len / 2 + dot * obs.wid / 2 + 0.5 - Math.abs(obsLat));
         }
         const dirs = obsLat >= 0 ? [-1, 1] : [1, -1];
         for (const dir of dirs) {
-          const off = dir * need, tLat = laneLat + off;
+          const off = dir * need, tLat = lane0 + off;
           if (tLat > halfW || tLat < -halfW) continue;
           if (!car.oneWay && tLat < 0.2) {
             // the oncoming side must be empty
@@ -1122,6 +1265,7 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
 
       // Rammed by the player, or touching it: stop where it is, hazards flashing.
       const emergency = obs && car.speed > desiredSpeed + 0.5;
+      if (conn && obs && !obs.isPlayer && car.waitT > 2.8 && !(car.skipT > now)) { car.skip = obs; car.skipT = now + 4000; }          // still stuck in the middle of a junction: edge past
       if (car.crashTimer > 0) {
         car.crashTimer -= dt;
         desiredSpeed = 0; car.why = 'crash';
@@ -1142,13 +1286,19 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
         if (car.conn.cs >= car.conn.length) carry = car.conn.cs - car.conn.length;
       } else {
         car.s += car.speed * dt;
-        if (isJunction && car.nextEdge && car.s >= len - clr && car.s < len + 5) tryStartConn(car, clr);
+        if (isJunction && car.nextEdge && car.s >= len - clr - turnRoom(car) && car.s < len + 5) { const kd = turnKind(car); tryStartConn(car, clr); if (car.conn) car.conn.kind = kd; }
         if (!car.conn && car.s >= len) carry = car.s - len;
       }
       if (carry !== null) {
         const c = car.conn;
-        const next = c ? c.next : (car.nextEdge || pickNextEdge(car.to, car.from, car));
-        if (!next) {
+        let next = c ? c.next : (car.nextEdge || pickNextEdge(car.to, car.from, car));
+        if (!c && next && isMain(car.edge)) {                    // at a gore: only from the deceleration lane, and that lane goes nowhere else
+          const go = mainNext(car.to), lk = (edgesByNode[car.to] || []).find(e => e.link && !e.entry);
+          if (next.link && (car.laneIndex !== AUX || Math.abs(car.lat - AUX_LAT) > 1.3) && go) { next = go; car._exT = undefined; if (car.laneIndex === AUX) { car.laneIndex = 2; car.lc = { from: car.lat, to: LANES[2], t: 0, T: 2.6 }; car.sig = -1; } }                                                         // did not make it over in time: carry on to the next exit
+          else if (lk && !next.link && car.laneIndex === AUX && Math.abs(car.lat - AUX_LAT) < 1.3 && auxLeft(go || car.edge, 0) < 30) { next = lk; car._exT = undefined; }
+        }
+        if (c && c.rejoin) { car.s = Math.min(car.path.length - 0.5, c.endS + carry); car.laneIndex = c.laneB; car.lat = c.latB; car.conn = null; }
+        else if (!next) {
           const justDriven = (edgesByNode[car.to] || []).find(e => otherEnd(e, car.to) === car.from);
           if (!justDriven || !justDriven.oneWay) {
             const tmp = car.from; car.from = car.to; car.to = tmp;
@@ -1156,29 +1306,29 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
         } else {
           car.from = car.to;
           car.to = otherEnd(next, car.from);
-          car.prevType = car.edge && car.edge.type; car.edge = next;
+          const came = car.edge; car.prevType = came && came.type; car.prevLanes = car.lanes; car.edge = next;
           car.stopCleared = false; car.stopArr = null; car.dwell = 0; car.dwellNeeded = 1.0 + Math.random() * 1.2;
-          car.targetSpeed = (next.speedLimit ? next.speedLimit / KMH_PER_U * (next.type === 'highway' ? 0.82 : 1) : (typeSpeed[next.type] || 8)) * car.veh.speedMul * (next.type === 'highway' ? (car.pace || 1) : 1) * (car.siren ? 1.3 : 1) * (HWR() && HWR().rampBoost && entryRamps.has(next.id) ? HWR().rampBoost : 1);
+          car.targetSpeed = (next.speedLimit ? next.speedLimit / KMH_PER_U * (next.type === 'highway' ? 0.82 : 1) : (typeSpeed[next.type] || 8)) * car.veh.speedMul * (next.type === 'highway' ? (car.pace || 1) : 1) * (car.siren ? 1.3 : 1) * (entryRamps.has(next.id) ? 1.35 : 1);
           car.width = next.width || 9;
           car.lanes = Math.max(1, next.lanes || 1);
           car.oneWay = !!next.oneWay;
           car.avoidObs = null; car.avoidOff = 0;
-          car.hwJoin = (next.type === 'highway' && car.prevType !== 'highway') ? (HWR() ? Math.max(80, HWR().entryHold - HWR().mergeRun) : 80) : 0; car.joined = !!(HWR() && car.hwJoin);     // no lane changes for the first 100 m after joining the interstate
+          if (came.link && isMain(next)) { car.laneIndex = AUX; car.lat = AUX_LAT; car.prevType = 'highway'; car.homeLane = 1 + (car.laneBias > 0.5 ? 1 : 0); car.laneT = now + 600; car.passOff = 0; car.lc = null; }
+          else if (next.link) { car.laneIndex = 0; car.lat = isMain(came) ? car.lat - AUX_LAT : 0; car.lc = null; car.sig = 0; }
         }
-        car.path = pathFor(car.edge, car.from, car.to);
-        if (c) {
+        if (!(c && c.rejoin)) car.path = pathFor(car.edge, car.from, car.to);
+        if (c && c.rejoin) { /* already in place */ }
+        else if (c) {
           car.s = c.endS + carry; car.nextEdge = c.nn; car.laneIndex = c.laneB; car.lat = c.latB; car.conn = null;
         } else {
           car.s = Math.min(carry, car.path.length * 0.5);
           car.nextEdge = pickNextEdge(car.to, car.from, car);
-          car.laneIndex = chooseLaneIndex(car);
+          if (!car.lc) car.laneIndex = chooseLaneIndex(car);
         }
       }
 
       // Slide toward the wanted lane (plus any detour round an obstacle).
-      const wantLat = laneLateral(widthOf(car), car.lanes, car.laneIndex, car.oneWay) + car.avoidOff;
-      const maxLat = (car.avoidObs ? 3.0 : 2.5) * dt;
-      const prevLat = car.lat;
+      const wantLat = laneLat(car) + car.avoidOff;
       let pos, x, z;
       if (car.conn) {
         pos = connSample(car.conn); x = pos.x; z = pos.z; car.latVel = 0;
@@ -1187,14 +1337,31 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
         // so lane changes start and finish gently (no instantaneous sideways kick)
         const maxV = car.avoidObs ? 3.0 : 2.2;
         const vWant = Math.max(-maxV, Math.min(maxV, (wantLat - car.lat) * 1.8));
+        if (car.lc && isMain(car.edge)) {                      // a change of lane on the interstate: one smooth S from lane to lane
+          const L = car.lc, was = car.lat; L.t += dt * Math.min(1, car.speed / 5); const k = Math.min(1, L.t / L.T);
+          car.lat = L.from + (L.to - L.from) * k * k * k * (k * (k * 6 - 15) + 10); car.latVel = (car.lat - was) / Math.max(dt, 1e-3);
+          if (k >= 1) { car.lc = null; car.sig = 0; car.sigT = 0; car.laneT = now + (hw && car.laneIndex === 2 && car._ex ? 500 : 2500); }
+        } else if (car.edge.throat) { car.latVel = 0; car.lat += Math.max(-2.2 * dt, Math.min(2.2 * dt, wantLat - car.lat)); }           // these pieces funnel the lanes themselves
+        else {
         car.latVel = (car.latVel || 0) + (vWant - (car.latVel || 0)) * (1 - Math.exp(-dt * 3));
-        car.lat += car.latVel * dt;
+        car.lat += car.latVel * dt; }
         pos = sampleAt(car.path, car.s);
         const off = offsetVec(pos.heading, car.lat);
         x = pos.x + off.x; z = pos.z + off.z;
       }
       car.hdg = pos.heading;
-      const y = heightAt ? heightAt(x, z, car.mesh.position.y) : 0;
+      // long vehicles steer with the front axle and drag the rest behind them: the back cuts the corner, the nose does not swing out into the oncoming lanes
+      let bodyYaw = null;
+      if (front > 0.3) {
+        const wb = car.len * 0.58; let tl = car.tail;
+        if (!tl || Math.hypot(tl.x - x, tl.z - z) > wb * 2) tl = car.tail = { x: x - Math.cos(pos.heading) * wb, z: z - Math.sin(pos.heading) * wb };
+        const tx = x - tl.x, tz = z - tl.z, td = Math.hypot(tx, tz) || 1; tl.x = x - tx / td * wb; tl.z = z - tz / td * wb;
+        bodyYaw = Math.atan2(tz, tx); x -= tx / td * front; z -= tz / td * front; car.hdg = bodyYaw;
+      }
+      // the height comes from the road the car is on: where roads cross above each other, the surface nearest to that height is the right one
+      const planY = car.conn ? car.conn.y0 + (car.conn.y1 - car.conn.y0) * Math.min(1, car.conn.cs / car.conn.length) : roadY(car.path, car.s - front);
+      car.planY = planY;
+      const y = heightAt ? heightAt(x, z, planY + 0.35) : 0;
       car.mesh.position.set(x, y, z);
       // level of detail by distance to the player: full model close up, one box beyond ~130 u, nothing past ~430 u
       if (lastPlayer) {
@@ -1210,13 +1377,13 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
       let target = pos.heading;
       if (!car.conn) target += Math.max(-0.5, Math.min(0.5, Math.atan2(car.latVel || 0, Math.max(car.speed, 0.8))));
       if (car.visualHeading === undefined) car.visualHeading = target;
-      car.visualHeading += normalizeAngle(target - car.visualHeading) * (1 - Math.exp(-dt * 10));
+      if (bodyYaw !== null) car.visualHeading = bodyYaw; else car.visualHeading += normalizeAngle(target - car.visualHeading) * (1 - Math.exp(-dt * 10));
       const mh = Math.atan2(Math.cos(car.visualHeading), Math.sin(car.visualHeading));
       car.mesh.rotation.y = mh;
 
       if (heightAt && !car.far) {
         const fx = Math.sin(mh), fz = Math.cos(mh);
-        const frontY = heightAt(x + fx * 1.7, z + fz * 1.7, y), rearY = heightAt(x - fx * 1.7, z - fz * 1.7, y);
+        const frontY = heightAt(x + fx * 1.7, z + fz * 1.7, y + 0.3), rearY = heightAt(x - fx * 1.7, z - fz * 1.7, y + 0.3);
         car.mesh.rotation.x = Math.atan2(rearY - frontY, 3.4);
       }
 
@@ -1230,9 +1397,7 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
       setGlow(u.tailPool, car.braking ? 0.3 : 0.08);
       u.tailHalos.forEach(h => { h.material.opacity = car.braking ? 0.75 : 0.22; h.visible = true; });
       setGlow(u.headPool, 0.4);
-      const hazardOn = car.crashTimer > 0 && Math.floor(now / 330) % 2 === 0;
-      u.hazardMat.emissiveIntensity = hazardOn ? 3 : 0;
-      u.hazardHalos.forEach(h => { h.material.opacity = hazardOn ? 0.9 : 0; h.visible = hazardOn; });
+      setBlink(u, car.crashTimer > 0 ? 2 : car.sig || car.turnSig || 0, now);
       if (u.svc && !car.far) u.svc.flash(!!car.siren || (car.svc === 'plow' && car.plowing), now / 1000);
 
       syncColliders(car, x, z, mh);
@@ -1245,7 +1410,9 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
       for (let jj = 0; jj < nbA.length; jj++) {
         const A = act[i], B = nbA[jj];
         if (B._ai <= i) continue;
-        if (A.ghost > 0 || B.ghost > 0) continue;
+        // one inside the other (two cars put down on the same spot): the second one starts again somewhere else
+        if (!A.knock && !B.knock && !A.rival && !B.rival && B.mesh.position.x < 9e4 && lastPlayer && Math.abs(A.mesh.position.x - B.mesh.position.x) < 1.6 && Math.abs(A.mesh.position.z - B.mesh.position.z) < 1.6 && Math.abs(A.mesh.position.y - B.mesh.position.y) < 2 && Math.hypot(B.mesh.position.x - lastPlayer.x, B.mesh.position.z - lastPlayer.z) > 60) { respawnAway(B, lastPlayer); continue; }
+        if (A.ghost > 0 || B.ghost > 0 || (A.skip === B && A.skipT > now) || (B.skip === A && B.skipT > now)) continue;
         const reach = (A.len + B.len) / 2 + 1;
         if (Math.abs(A.mesh.position.y - B.mesh.position.y) > 3.5) continue;
         if (Math.abs(A.mesh.position.x - B.mesh.position.x) > reach || Math.abs(A.mesh.position.z - B.mesh.position.z) > reach) continue;
@@ -1266,7 +1433,9 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
                 const dvx = Math.cos(X.hdg) * X.rival.v * 0.8, dvz = Math.sin(X.hdg) * X.rival.v * 0.8;
                 Y.applyImpact(dvx, dvz, (Math.random() - 0.5) * 3, X.rival.v * 0.8, Math.random() < 0.5 ? 1 : -1); X.rival.v *= 0.55;
               }
-              A.speed *= 0.5; B.speed *= 0.5;
+              // whoever has the other one in front of him slows down; the one in front just drives on (both braking kept two touching cars locked together for good)
+              const fa = nx * Math.cos(A.hdg || 0) + nz * Math.sin(A.hdg || 0) > 0.45, fb = -nx * Math.cos(B.hdg || 0) - nz * Math.sin(B.hdg || 0) > 0.45;
+              if (fa && !(fb && A._ai < B._ai)) A.speed *= 0.5; else if (fb) B.speed *= 0.5;
               syncColliders(A, A.mesh.position.x, A.mesh.position.z, A.mesh.rotation.y);
               syncColliders(B, B.mesh.position.x, B.mesh.position.z, B.mesh.rotation.y);
               done = true; break;
@@ -1353,7 +1522,7 @@ export function createTrafficSystem(cityData, scene, heightAt, count = 6, maxCou
     else car = spawnOn(edge, reversed, { type: 'sedan', color });
     const tp = Math.max(0, Math.min(l, (x - a.x) * ux + (z - a.z) * uz));
     car.s = Math.min(Math.max(0, reversed ? l - tp : tp), Math.max(0, car.path.length - 2));
-    car.laneIndex = Math.max(0, (car.lanes || 1) - 1); car.homeLane = car.laneIndex; car.lat = laneLateral(widthOf(car), car.lanes, car.laneIndex, car.oneWay);
+    car.laneIndex = Math.max(0, (car.lanes || 1) - 1); car.homeLane = car.laneIndex; car.lat = laneLat(car);
     car.active = false; car.mesh.visible = false; car.colliders.forEach(k => { k.blocksCar = false; k.x = 1e6; k.z = 1e6; });
     adopted.push(car);
     const p = sampleAt(car.path, car.s), o = offsetVec(p.heading, car.lat);

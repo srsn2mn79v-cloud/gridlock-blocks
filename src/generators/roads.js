@@ -2,10 +2,11 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
   buildHorizontalCurve, buildEdgesByNode, buildVerticalCurves,
-  elevationAlongEdge, curveElevationAt, dist, intersectionClearance, buildBanks, edgeBank, cornerBanks
+  elevationAlongEdge, curveElevationAt, dist, intersectionClearance, buildBanks, edgeBank, cornerBanks,
+  edgeCentreline, throatPath, rightHalf
 } from '../roadMath.js';
 import { hasSidewalks } from '../sidewalks.js';
-import { TAPER_MAX, LANE_W, AUX_WIDTH, edgeWidthAt } from '../hwLanes.js';
+import { LANE_W, LINE_L, LINE_R, HALF, AUX_LAT, RAMP_WIDTH, auxOpen, rightExtra, isMain } from '../hwLanes.js';
 import { findSignalForApproach } from '../signals.js';
 import { createGroundGlow } from '../glow.js';
 import { computeStopApproaches, stopKey } from '../junctionRules.js';
@@ -78,7 +79,7 @@ function buildRibbon(points, widthOrArray, colorHex, bankSamples, lift = ROAD_LI
 // that reads correctly from a chase camera, and cheap enough at this city's scale.
 const dashMat = new THREE.MeshStandardMaterial({ color: 0xf2ead2, roughness: 0.7 });
 const edgeMat = new THREE.MeshStandardMaterial({ color: 0xe9e9e9, roughness: 0.8 });
-const DASH_LEN = 1.4, DASH_GAP = 1.4;
+const DASH = 1.4, GAP = 1.4;
 const railMat = new THREE.MeshStandardMaterial({ color: 0x6d747c, roughness: 0.35, metalness: 0.8 });       // the steel rails of a tram street
 const yellowLineMat = new THREE.MeshStandardMaterial({ color: 0xe6b422, roughness: 0.7, emissive: 0xffc93f, emissiveIntensity: 0.05 });
 // A real double-yellow centre line: two solid yellow lines with a gap between them.
@@ -112,6 +113,7 @@ function orientAlongGrade(mesh, ax, ay, az, bx, by, bz, perpX, perpZ) {
 // line" and "solid median" are all just this with different offsets/lengths — that's
 // also why every road type ends up with *some* markings, where before only
 // local/avenue did.
+let markRamp = false;
 let markTram = false;     // the road being painted is a tram street (rails)
 let markEdge = null;      // the road whose paint is being queued (see the paint queue further down)
 let mergeArrowMat = null;
@@ -140,6 +142,7 @@ function addLine(group, a, b, heading, perpX, perpZ, offset, segLen, dashed, mat
   // Dash pattern continues across segments (ph.d = distance already travelled along this
   // line): corners are sampled as many short segments, and restarting the pattern on every
   // one of them used to turn dashes into a continuous line there.
+  const DASH_LEN = (ph && ph.len) || DASH, DASH_GAP = (ph && ph.gap) || GAP;
   const cycle = DASH_LEN + DASH_GAP;
   let d = 0;
   const start = ph && ph.d !== undefined ? ph.d : 0;
@@ -243,9 +246,9 @@ function addLaneMarkings(group, points, widthOrArray, type, lanes, oneWay) {
       // All lanes carry the same direction — no yellow opposing-direction divider at
       // all, just evenly-spaced dashed white dividers between every lane (n=1 draws
       // none, same as a plain single-lane one-way street) plus solid shoulder lines.
-      const aux = type === 'highway' && n === 4, laneW = aux ? LANE_W : w / n;      // the interchange lane is the extra one: the lines of the other three keep a normal lane width while it narrows
-      for (let li = 1; li < n; li++) { if (aux && li === 3 && w < AUX_WIDTH - 0.05) continue; P(-w / 2 + li * laneW, true, 'white', 4); }       // and no divider on the lane while it merges
-      [1, -1].forEach(side => { const edge = w / 2 - 0.35; if (edge > 0) P(side * edge, false, 'white', 4); });
+      for (let li = 1; li < n; li++) P(-w / 2 + li * (w / n), true, 'white', 4);
+      const edge = markRamp ? LANE_W / 2 : w / 2 - 0.35;                  // a slip road: one lane as wide as the highway's, with a shoulder on both sides
+      [1, -1].forEach(side => { if (edge > 0) P(side * edge, false, 'white', 4); });
     } else {
       // Two-way: a dashed yellow centerline splits the opposing directions, then
       // (n-1) dashed white dividers per side split that direction's own lanes (n=1
@@ -268,10 +271,10 @@ function addLaneMarkings(group, points, widthOrArray, type, lanes, oneWay) {
 // Everything painted on a road is queued with its footprint; resolvePaint() drops what would collide with the paint of a
 // more important road (lane lines of a slip road inside the freeway, a crosswalk across another road's lanes...).
 let paintQueue = null, markRank = 0;
-function paintOp(group, a, b, heading, perpX, perpZ, off, segLen, dashed, refl, spacing, ph, phR) {
+function paintOp(group, a, b, heading, perpX, perpZ, off, segLen, dashed, refl, spacing, ph, phR, mat) {
   const x1 = a.x + perpX * off, z1 = a.z + perpZ * off, x2 = b.x + perpX * off, z2 = b.z + perpZ * off;
   paintQueue.push({ k: dashed ? 'dash' : 'solid', e: markEdge, rank: markRank, x1, z1, x2, z2, y: (a.y + b.y) / 2, run: () => {
-    addLine(group, a, b, heading, perpX, perpZ, off, segLen, dashed, undefined, ph);
+    addLine(group, a, b, heading, perpX, perpZ, off, segLen, dashed, mat, ph);
     if (refl) addReflectors(group, a, b, heading, perpX, perpZ, off, segLen, refl, spacing, phR);
   } });
 }
@@ -284,7 +287,7 @@ function yellowOp(group, a, b, heading, perpX, perpZ, segLen, phR) {
 function resolvePaint(group, nodesById, edgesById) {
   const ops = paintQueue; paintQueue = null;
   const nodesOf = id => (id.startsWith('corner:') ? [id.slice(7)] : (edgesById[id] ? [edgesById[id].from, edgesById[id].to] : []));
-  const isLine = k => k === 'dash' || k === 'solid' || k === 'yellow';
+  const isLine = k => k === 'gore' || k === 'dash' || k === 'solid' || k === 'yellow';
   const CELL = 8, grid = new Map(), keep = new Set();
   const cellsOf = m => { const r = []; for (let i = Math.floor(Math.min(m.x1, m.x2) / CELL); i <= Math.floor(Math.max(m.x1, m.x2) / CELL); i++) for (let j = Math.floor(Math.min(m.z1, m.z2) / CELL); j <= Math.floor(Math.max(m.z1, m.z2) / CELL); j++) r.push(i + ',' + j); return r; };
   const clash = (a, b) => {
@@ -393,6 +396,61 @@ function addStopLine(group, nodes, edge, nodeId, otherId, distFromNode) {
   } });
 }
 
+// ---- the interstate -----------------------------------------------------------------------------------------------------------------------
+// One edge of a carriageway, drawn along its true centre line: the surface (wider on the right where the auxiliary lane is open), a solid yellow line on
+// the left, long dashes between the through lanes, short dots between them and the auxiliary lane, and a solid white line on the right.
+const phaseOf = new Map();                                           // dash patterns run on from edge to edge along a carriageway
+function lineBetween(group, p, q, latP, latQ, o) {                    // paint from `latP` right of p to `latQ` right of q
+  const a = { x: p.x - Math.sin(p.h) * latP, z: p.z + Math.cos(p.h) * latP, y: p.y - latP * Math.sin(p.bank || 0) }, b = { x: q.x - Math.sin(q.h) * latQ, z: q.z + Math.cos(q.h) * latQ, y: q.y - latQ * Math.sin(q.bank || 0) };
+  const l = Math.hypot(b.x - a.x, b.z - a.z); if (l < 0.02) return;
+  const h = Math.atan2(b.z - a.z, b.x - a.x);
+  paintOp(group, a, b, h, Math.sin(h), -Math.cos(h), 0, l, !!o.dash, o.refl, o.spacing || 9, o.ph, o.phR, o.mat);
+}
+const hwRibbon = (pts, l, r) => ({ pts: pts.map((p, i) => { const c = (r(i) - l(i)) / 2; return { x: p.x - Math.sin(p.h) * c, z: p.z + Math.cos(p.h) * c, y: p.y, bank: p.bank }; }), w: pts.map((p, i) => l(i) + r(i)) });
+function drawCarriageway(group, e, pts, phases) {
+  const color = roadColor.highway, open = pts.map(p => auxOpen(e, p.s)), rb = hwRibbon(pts, () => HALF, i => HALF + LANE_W * open[i]);
+  group.add(buildRibbon(rb.pts, rb.w, color, pts.map(p => p.bank), LIFT_BY_TYPE.highway));
+  const st = k => (phases[k] ||= {});
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p = pts[i], q = pts[i + 1], a = open[i], b = open[i + 1];
+    lineBetween(group, p, q, LINE_L, LINE_L, { mat: yellowLineMat, refl: 'yellow', ph: st('L'), phR: st('Lr') });
+    [1, 2].forEach(k => lineBetween(group, p, q, LINE_L + k * LANE_W, LINE_L + k * LANE_W, { dash: true, refl: 'white', ph: Object.assign(st('d' + k), { len: 2.6, gap: 4.4 }), phR: st('dr' + k) }));
+    if (Math.abs(a - b) < 0.5) lineBetween(group, p, q, LINE_R + LANE_W * a, LINE_R + LANE_W * b, { refl: 'white', ph: st('R'), phR: st('Rr') });
+    if (a > 0.45 && b > 0.45) lineBetween(group, p, q, LINE_R, LINE_R, { dash: true, refl: 'white', ph: Object.assign(st('x'), { len: 1.1, gap: 1.5 }), phR: st('xr') });
+  }
+}
+// the funnel between the interstate and the street it ends in
+function drawThroat(group, e, T, y) {
+  const pts = T.pts.map(p => ({ ...p, y: y + 0 })), rb = hwRibbon(pts, i => pts[i].half, i => pts[i].half);
+  group.add(buildRibbon(rb.pts, rb.w, roadColor.highway, null, LIFT_BY_TYPE.highway));
+  const ph = [{}, {}];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p = pts[i], q = pts[i + 1], lat = (o, m) => m * o.w - 0.15 * o.k; if (Math.min(p.k, q.k) < 0.32) continue;                // no paint inside the junction
+    lineBetween(group, p, q, lat(p, -1.5), lat(q, -1.5), { mat: yellowLineMat }); lineBetween(group, p, q, lat(p, 1.5), lat(q, 1.5), {});
+    [-0.5, 0.5].forEach((m, k) => lineBetween(group, p, q, lat(p, m), lat(q, m), { dash: true, ph: Object.assign(ph[k], { len: 1.4, gap: 1.6 }) }));
+  }
+}
+// the gore: diagonal white bars in the wedge of pavement between the highway's right-hand line and the slip road
+function drawGore(group, city, link, centreline, edgesByNode) {
+  const ex = !link.entry, tie = ex ? link.from : link.to, end = ex ? link.to : link.from, step = (list, id) => list.find(q => !q.link && (ex ? q.from === id : q.to === id));
+  const main = []; let nd = tie, need = 90;
+  while (need > 0) { const m = (edgesByNode[nd] || []).find(q => isMain(q) && (ex ? q.from === nd : q.to === nd)); if (!m) break; let c = centreline(m); if (!ex) c = c.slice().reverse(); main.push(...c); need -= Math.hypot(c[c.length - 1].x - c[0].x, c[c.length - 1].z - c[0].z); nd = ex ? m.to : m.from; }
+  const ramp = []; nd = end; need = 80;
+  while (need > 0) { const r = step(edgesByNode[nd] || [], nd); if (!r || !r.ramp) break; let c = centreline(r); if (!ex) c = c.slice().reverse(); ramp.push(...c); need -= Math.hypot(c[c.length - 1].x - c[0].x, c[c.length - 1].z - c[0].z); nd = ex ? r.to : r.from; }
+  if (main.length < 2 || ramp.length < 2) return;
+  let next = 0, acc = 0;
+  for (let i = 0; i < ramp.length; i++) {
+    const p = ramp[i]; if (i) acc += Math.hypot(p.x - ramp[i - 1].x, p.z - ramp[i - 1].z);
+    let m = null, bd = 1e9; main.forEach(q => { const d = (q.x - p.x) ** 2 + (q.z - p.z) ** 2; if (d < bd) { bd = d; m = q; } });
+    const rx = -Math.sin(m.h), rz = Math.cos(m.h), lat = (p.x - m.x) * rx + (p.z - m.z) * rz, in0 = LINE_R + 0.25, in1 = Math.min(lat - LANE_W / 2 - 0.25, HALF + 0.05 + Math.max(0, lat - RAMP_WIDTH / 2 - HALF < 0 ? 9 : 0));
+    if (lat - RAMP_WIDTH / 2 > HALF + 0.05) break;                    // grass between the two from here on
+    if (in1 - in0 < 0.5 || acc < next) continue; next = acc + 2.4;
+    const f = ex ? 1 : -1, al = (p.x - m.x) * Math.cos(m.h) + (p.z - m.z) * Math.sin(m.h), at = (l, d) => ({ x: m.x + rx * l + Math.cos(m.h) * (al + d), z: m.z + rz * l + Math.sin(m.h) * (al + d), y: p.y });
+    const a = at(in0, 0), b = at(in1, f * (in1 - in0) * 0.8), l = Math.hypot(b.x - a.x, b.z - a.z), h = Math.atan2(b.z - a.z, b.x - a.x);
+    paintQueue.push({ k: 'gore', e: link.id, rank: 1, x1: a.x, z1: a.z, x2: b.x, z2: b.z, y: p.y, run: () => { const bar = new THREE.Mesh(new THREE.BoxGeometry(l, 0.015, 0.34), edgeMat); bar.position.set((a.x + b.x) / 2, p.y + LANE_LIFT, (a.z + b.z) / 2); bar.rotation.y = -h; group.add(bar); } });
+  }
+}
+
 export function buildRoads(cityData) {
   const group = new THREE.Group();
   paintQueue = [];
@@ -404,20 +462,6 @@ export function buildRoads(cityData) {
     (e.from === a && e.to === b) || (e.from === b && e.to === a)
   );
 
-  // A slip road leaves from the carriageway's outer lane: its own paint starts only where it clears the highway pavement (and ends where it meets it),
-  // so no edge lines cut across the through lanes. hwGrid: highway segments by 40 u cell.
-  const hwGrid = new Map(), HC = 40;
-  cityData.roadEdges.forEach(h => {
-    if (h.type !== 'highway' || h.ramp || (h.structure && h.structure !== 'surface')) return;
-    const a = nodes[h.from], b = nodes[h.to]; if (!a || !b) return;
-    const seg = { ax: a.x, az: a.z, bx: b.x, bz: b.z, half: h.width / 2 + 0.3 };
-    for (let cx = Math.floor((Math.min(a.x, b.x) - 12) / HC); cx <= Math.floor((Math.max(a.x, b.x) + 12) / HC); cx++) for (let cz = Math.floor((Math.min(a.z, b.z) - 12) / HC); cz <= Math.floor((Math.max(a.z, b.z) + 12) / HC); cz++) { const k = cx + ',' + cz; (hwGrid.get(k) || hwGrid.set(k, []).get(k)).push(seg); }
-  });
-  const onHwPaving = (x, z, extra = 0) => (hwGrid.get(Math.floor(x / HC) + ',' + Math.floor(z / HC)) || []).some(g => {
-    const dx = g.bx - g.ax, dz = g.bz - g.az, l2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((x - g.ax) * dx + (z - g.az) * dz) / l2));
-    return Math.hypot(x - (g.ax + dx * t), z - (g.az + dz * t)) < g.half + extra;
-  });
-
   const curveInfo = {};
   for (const id in nodes) {
     const c = buildHorizontalCurve(id, nodes, edgesByNode);
@@ -425,6 +469,8 @@ export function buildRoads(cityData) {
   }
   const vcByNode = buildVerticalCurves(nodes, edgesByNode);
   const bankFor = buildBanks(nodes, edgesByNode);
+  const clCache = new Map(), centreline = e => { let c = clCache.get(e.id); if (!c) { c = edgeCentreline(e, nodes, edgesByNode, curveInfo, vcByNode, bankFor, 4); clCache.set(e.id, c); } return c; };
+  const phases = { };                                          // dash phases, per carriageway: edges are drawn in order, so the pattern carries on
 
   // Straight edges, trimmed back from any smoothed corner at either end. Sampled as a
   // short polyline (not just the two trimmed endpoints) so a vertical curve — a crest or
@@ -432,9 +478,15 @@ export function buildRoads(cityData) {
   // a single straight segment that only hits the right height at its very ends.
   cityData.roadEdges.forEach(e => {
     const a = nodes[e.from], b = nodes[e.to];
-    if (!a || !b) return;
-    markEdge = e.id; markTram = !!e.tram; markRank = e.width + (e.type === 'highway' ? 4 : 0);
-    const color = e.ped ? 0x948f86 : (roadColor[e.type] || 0x3c3f44);
+    if (!a || !b || e.link) return;
+    markEdge = e.id; markTram = !!e.tram; markRamp = !!e.ramp; markRank = e.width + (e.type === 'highway' ? 4 : 0);
+    if (e.throat) {
+      const T = throatPath(e, nodes, edgesByNode); if (!T) return;
+      drawThroat(group, e, T, a.elevation || 0);
+      (group.userData.mapPaths ||= []).push({ type: e.type, width: e.width, structure: e.structure, minY: 0, pts: T.pts.map(p => [p.x, p.z]) });
+      return;
+    }
+    const color = e.ped ? 0x948f86 : e.ramp ? roadColor.highway : (roadColor[e.type] || 0x3c3f44);
 
     const fullLen = dist(a.x, a.z, b.x, b.z);
     const startCurve = curveInfo[e.from];
@@ -458,24 +510,17 @@ export function buildRoads(cityData) {
     }
     const startPt = pts[0], endPt = pts[pts.length - 1];
 
-    // the extra lane of an interchange widens gradually: where this highway edge (4 lanes) meets a narrower one, the pavement flares out over TAPER units
-    let ribW = e.width;
-    if (e.type === 'highway' && !e.ramp && e.oneWay) {
-      const isHw = o => o !== e && !o.ramp && o.oneWay && (o.type === 'highway' || o.interstate);
-      const narrower = (o, w) => o.type === 'highway' ? o.lanes < w.lanes : o.width < w.width - 0.3;
-      const elen = o => Math.hypot(nodes[o.to].x - nodes[o.from].x, nodes[o.to].z - nodes[o.from].z);
-      // walk the run of edges with this lane count down- and upstream: the taper is measured from the end of the whole run, so it can be long even when its edges are short
-      const walk = (down) => { let cur = e, d = 0, nb = null, node = down ? e.to : e.from, endNode = node;
-        for (let k = 0; k < 14; k++) { node = down ? cur.to : cur.from; endNode = node;
-          const cand = (edgesByNode[node] || []).filter(o => o !== cur && isHw(o) && (down ? o.from === node : o.to === node));
-          const same = cand.find(o => o.type === 'highway' && o.lanes === e.lanes), nr = cand.find(o => narrower(o, e));
-          if (same) { cur = same; d += elen(same); continue; } if (nr) nb = nr; break; }
-        return { d, nb, endNode }; };
-      const dn = walk(true), up = walk(false), run = up.d + fullLen + dn.d, TAPER = Math.min(TAPER_MAX, run * 0.48);
-      if (dn.nb || up.nb) { e.flare = { n0: up.nb ? up.nb.width : 0, n1: dn.nb ? dn.nb.width : 0, d0: up.d, d1: dn.d, T: TAPER, endNode: dn.endNode }; ribW = pts.map((q, i) => edgeWidthAt(e, sStart + (runLen * i) / sampleCount, fullLen)); }
-    }
-    if (!e.drawbridge) group.add(buildRibbon(pts, ribW, color, pts.map(p => p.bank), LIFT_BY_TYPE[e.type] ?? ROAD_LIFT));      // the drawbridge's two leaves (drawbridge.js) are its road surface
+    const main = isMain(e);
+    if (main) {                                                // the interstate follows its true curve, corners included
+      pts.length = 0; centreline(e).forEach(p => pts.push({ ...p, y: p.y + HALF * Math.abs(Math.sin(p.bank)) }));
+      drawCarriageway(group, e, pts, phases);
+      const mp = (group.userData.mapPaths ||= []); mp.push({ type: e.type, width: e.width, structure: e.structure, minY: Math.min(...pts.map(p => p.y)), pts: pts.map(p => [p.x, p.z]) });
+      const ax = pts.filter(p => auxOpen(e, p.s) > 0.05).map(p => [p.x - Math.sin(p.h) * AUX_LAT, p.z + Math.cos(p.h) * AUX_LAT]);
+      if (ax.length > 1) mp.push({ type: e.type, width: LANE_W + 2.6, structure: e.structure, minY: Math.min(...pts.map(p => p.y)), pts: ax, aux: true });
+    } else {
+    if (!e.drawbridge) group.add(buildRibbon(pts, e.width, color, pts.map(p => p.bank), LIFT_BY_TYPE[e.type] ?? ROAD_LIFT));      // the drawbridge's two leaves (drawbridge.js) are its road surface
     (group.userData.mapPaths ||= []).push({ type: e.type, width: e.width, structure: e.structure, minY: Math.min(...pts.map(p => p.y)), pts: pts.map(p => [p.x, p.z]) });
+    }
     if (e.drawbridge) return;
 
     // Lane markings get extra clearance at a true intersection (3+ edges meeting at a
@@ -487,19 +532,19 @@ export function buildRoads(cityData) {
     // lane paint inside the box — only the markings range is narrowed.
     // A slip road peeling off / merging into the highway doesn't interrupt the highway's paint,
     // and the slip road's own paint starts beyond the highway pavement.
-    const throughHighway = id => e.type === 'highway' && (edgesByNode[id] || []).every(o => o === e || o.ramp || o.type === 'highway' && (edgesByNode[id] || []).length === 3);
-    const rampOnHighway = id => e.ramp && (edgesByNode[id] || []).some(o => o.type === 'highway');
-    const fromIsIntersection = (edgesByNode[e.from] || []).length >= 3 && !throughHighway(e.from);
-    const toIsIntersection = (edgesByNode[e.to] || []).length >= 3 && !throughHighway(e.to);
+    // (a slip road's own paint simply carries on from the auxiliary lane's)
+    const deg = id => (edgesByNode[id] || []).filter(o => !o.link).length;
+    const fromIsIntersection = deg(e.from) >= 3 && !main;
+    const toIsIntersection = deg(e.to) >= 3 && !main;
     // `clear*` is where the crossing street's pavement ends (the crosswalk goes there, and
     // the sidewalks stop there — see sidewalks.js); paint resumes a stop-line gap beyond it.
-    const clearFrom = fromIsIntersection ? (rampOnHighway(e.from) ? 18 : intersectionClearance(e.from, e, edgesByNode)) : 0;
-    const clearTo = toIsIntersection ? (rampOnHighway(e.to) ? 18 : intersectionClearance(e.to, e, edgesByNode)) : 0;
+    const clearFrom = fromIsIntersection ? intersectionClearance(e.from, e, edgesByNode) : 0;
+    const clearTo = toIsIntersection ? intersectionClearance(e.to, e, edgesByNode) : 0;
     const PAINT_GAP = 1.8;
     const clearStart = fromIsIntersection ? Math.max(sStart, clearFrom + PAINT_GAP) : sStart;
     const clearEnd = toIsIntersection ? Math.min(sEnd, fullLen - (clearTo + PAINT_GAP)) : sEnd;
     const markRunLen = clearEnd - clearStart;
-    if (markRunLen > 0.5) {
+    if (!main && markRunLen > 0.5) {
       const markSampleCount = Math.max(1, Math.round(markRunLen / 4));
       const markPts = [];
       for (let i = 0; i <= markSampleCount; i++) {
@@ -514,15 +559,7 @@ export function buildRoads(cityData) {
           bank: bk
         });
       }
-      let mp = markPts;
-      if (e.ramp) { const ex = e.width * 0.5; const k0 = mp.findIndex(q => !onHwPaving(q.x, q.z, ex)); let k1 = -1; mp.forEach((q, i) => { if (!onHwPaving(q.x, q.z, ex)) k1 = i; }); mp = k0 < 0 ? [] : mp.slice(k0, k1 + 1); }
-      if (mp.length >= 2 && !e.ped) addLaneMarkings(group, mp, e.flare && !e.ramp ? mp.map(q => edgeWidthAt(e, q.s, fullLen)) : e.width, e.type, e.lanes, e.oneWay);
-      // a lane that ends here (the interchange lane running on after an entry, not one that leaves as an exit): lane-reduction arrows before the taper
-      if (e.flare && e.flare.n1 && e.lanes === 4 && !e.ramp && !(edgesByNode[e.flare.endNode] || []).some(o => o.ramp && o.from === e.flare.endNode)) [24, 70].forEach(back => {
-        const sA = e.flare.d1 + fullLen - e.flare.T - back; if (sA < clearStart + 4 || sA > clearEnd - 4) return;
-        const t = sA / fullLen, h = Math.atan2(b.z - a.z, b.x - a.x), off = 1.5 * LANE_W, px = Math.sin(h), pz = -Math.cos(h);
-        addMergeArrow(group, a.x + (b.x - a.x) * t + px * off, a.z + (b.z - a.z) * t + pz * off, elevationAlongEdge(e, sA, nodes, vcByNode) + LANE_LIFT, h);
-      });
+      if (!e.ped) addLaneMarkings(group, markPts, e.width, e.type, e.lanes, e.oneWay);
     }
 
     // Crosswalks at the clearance line on each approach that meets a true intersection —
@@ -561,9 +598,10 @@ export function buildRoads(cityData) {
         const { perpX, perpZ } = segDir(p, q);
         const segLen = dist(p.x, p.z, q.x, q.z);
         if (segLen < 0.01) continue;
-        [1, -1].forEach(side => {
-          const ax = p.x + perpX * hw * side, az = p.z + perpZ * hw * side;
-          const bx = q.x + perpX * hw * side, bz = q.z + perpZ * hw * side;
+        [1, -1].forEach(side => {                                   // +1 is the left-hand side; on the right the deck may carry an auxiliary lane as well
+          const ha = side > 0 ? hw : rightHalf(e, p.s || 0), hb = side > 0 ? hw : rightHalf(e, q.s || 0);
+          const ax = p.x + perpX * ha * side, az = p.z + perpZ * ha * side;
+          const bx = q.x + perpX * hb * side, bz = q.z + perpZ * hb * side;
           const rail = new THREE.Mesh(new THREE.BoxGeometry(segLen, 0.7, 0.12), railMat);
           rail.position.set((ax + bx) / 2, (p.y + q.y) / 2 + ROAD_LIFT + 0.45, (az + bz) / 2);
           orientAlongGrade(rail, ax, p.y, az, bx, q.y, bz, perpX, perpZ);
@@ -575,7 +613,8 @@ export function buildRoads(cityData) {
         const p = pts[i], { perpX, perpZ } = segDir(pts[Math.max(0, i - 1)], pts[Math.min(pts.length - 1, i + 1)]);
         [1, -1].forEach(side => {
           const post = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.9, 0.1), railMat);
-          post.position.set(p.x + perpX * hw * side, p.y + ROAD_LIFT + 0.45, p.z + perpZ * hw * side);
+          const hp = side > 0 ? hw : rightHalf(e, p.s || 0);
+          post.position.set(p.x + perpX * hp * side, p.y + ROAD_LIFT + 0.45, p.z + perpZ * hp * side);
           post.castShadow = true;
           group.add(post);
         });
@@ -639,8 +678,8 @@ export function buildRoads(cityData) {
   // Junction fill: every street ends square at its node, so where 3+ streets meet at an angle there are wedge-shaped holes between the arms.
   // One flat polygon per junction (the convex hull of every arm's pavement corners where its crossing street ends, plus the centre) closes them.
   for (const id in nodes) {
-    const arms = (edgesByNode[id] || []);
-    if (arms.length < 3 || arms.some(e => e.type === 'highway' || e.ramp)) continue;
+    const all = (edgesByNode[id] || []).filter(e => !e.link), arms = all.filter(e => !e.ramp);        // slip roads arrive on top of the fill
+    if (all.length < 3 || arms.length < 2 || arms.some(isMain)) continue;
     if (arms.some(e => Math.abs((nodes[e.from === id ? e.to : e.from].elevation || 0) - (nodes[id].elevation || 0)) > 0.05)) continue;    // an arm that climbs away (a bridge approach): a flat fill would sink under it
     const n = nodes[id], P = [[n.x, n.z]];
     arms.forEach(e => {
@@ -664,6 +703,7 @@ export function buildRoads(cityData) {
   // entering, needed wherever two differently-sized roads meet at a bend.
   for (const nodeId in curveInfo) {
     const c = curveInfo[nodeId];
+    if ((edgesByNode[nodeId] || []).filter(isMain).length === 2) continue;        // the interstate is drawn right through its bends
     const edge1 = edgeBetween(nodeId, c.otherIds[0]) || {};
     const edge2 = edgeBetween(nodeId, c.otherIds[1]) || {};
     const w1 = edge1.width || 9, w2 = edge2.width || 9;
@@ -677,16 +717,17 @@ export function buildRoads(cityData) {
       banks.push(cbank[si]);
       widths.push(wAt);
     });
-    group.add(buildRibbon(pts, widths, roadColor[c.type] || 0x3c3f44, banks, LIFT_BY_TYPE[c.type] ?? ROAD_LIFT));
+    group.add(buildRibbon(pts, widths, edge1.ramp && edge2.ramp ? roadColor.highway : roadColor[c.type] || 0x3c3f44, banks, LIFT_BY_TYPE[c.type] ?? ROAD_LIFT));
     (group.userData.mapPaths ||= []).push({ type: c.type, width: Math.max(w1, w2), minY: Math.min(...pts.map(p => p.y)), pts: pts.map(p => [p.x, p.z]) });
     // A 2-edge bend is a curve, not an intersection, so its own lane/one-way-ness
     // carries straight through the corner unchanged (both edges here are the same
     // physical street continuing around a bend, so they agree on lane count/one-way-ness
     // in practice — falling back to either side's value if one is missing).
-    markEdge = 'corner:' + nodeId; markTram = false; markRank = Math.max(w1, w2) + (c.type === 'highway' ? 4 : 0);
+    markEdge = 'corner:' + nodeId; markTram = false; markRamp = !!edge1.ramp; markRank = Math.max(w1, w2) + (c.type === 'highway' ? 4 : 0);
     addLaneMarkings(group, pts, widths, c.type, edge1.lanes || edge2.lanes, edge1.oneWay || edge2.oneWay);
   }
 
+  cityData.roadEdges.forEach(e => { if (e.link) drawGore(group, cityData, e, centreline, edgesByNode); });
   const nodesById = nodes, edgesById = {}; cityData.roadEdges.forEach(e => { edgesById[e.id] = e; });
   resolvePaint(group, nodesById, edgesById);
   finishRoads(group);

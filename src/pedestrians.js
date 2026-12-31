@@ -18,6 +18,7 @@
 // if it never gets close they relax and walk on. A car merely passing on the road never
 // triggers anything.
 import * as THREE from 'three';
+import { isMain } from './hwLanes.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { buildSidewalkSegments } from './sidewalks.js';
 import { findSignalForApproach, isApproachClear, redRemainingMs } from './signals.js';
@@ -259,14 +260,12 @@ function buildGraph(cityData) {
       .push({ idx: endIdx, nodeId: seg.toNode, otherNodeId: seg.fromNode, edgeId: seg.edgeId });
   });
   // Only cross where roads.js paints a crosswalk (true intersection end, same test as the paint)
-  const nodesById = cityData.roadNodes, ebn = buildEdgesByNode(cityData.roadEdges), eById = new Map(cityData.roadEdges.map(e => [e.id, e]));
+  const nodesById = cityData.roadNodes, ebn = buildEdgesByNode(cityData.roadEdges.filter(e => !e.link)), eById = new Map(cityData.roadEdges.map(e => [e.id, e]));
   const painted = (edgeId, nodeId) => {
     const e = eById.get(edgeId); if (!e) return false;
     const na = nodesById[e.from], nb = nodesById[e.to]; if (!na || !nb) return false;
-    const thru = id => e.type === 'highway' && (ebn[id] || []).every(o => o === e || o.ramp || o.type === 'highway' && (ebn[id] || []).length === 3);
-    const ramp = id => e.ramp && (ebn[id] || []).some(o => o.type === 'highway');
-    const isX = id => (ebn[id] || []).length >= 3 && !thru(id);
-    const cl = id => isX(id) ? (ramp(id) ? 18 : intersectionClearance(id, e, ebn)) : 0;
+    const isX = id => (ebn[id] || []).length >= 3 && !isMain(e);
+    const cl = id => isX(id) ? intersectionClearance(id, e, ebn) : 0;
     return isX(nodeId) && cl(e.from) + cl(e.to) < dist(na.x, na.z, nb.x, nb.z) - 2;
   };
   byEdgeEnd.forEach((list, key) => {

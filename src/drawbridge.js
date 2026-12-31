@@ -5,6 +5,7 @@
 //   t =  12 .. 72 s  fully open (60 s)
 //   t =  62 .. 72 s  warning that it is about to close: lights flash and the bell rings again until the leaves move
 //   t =  72 .. 84 s  the leaves come down;  t = 84 .. 88 s the gates lift and traffic moves again
+// Only the middle part of the crossing lifts; the road reaches it over a fixed stretch of deck on each bank (chicago/network.js), where the gates stand.
 // `city.drawbridgeOpen` is read by terrain.js (the span has no road surface while the leaves are up); `city.drawbridgeStop` makes the AI
 // traffic (traffic.js) halt at the gates.
 import * as THREE from 'three';
@@ -27,9 +28,9 @@ export function bridgePhase(clock, offset = OFFSET) {
 }
 
 // Every movable bridge (edges flagged `drawbridge`) gets its own leaves, gates and schedule, 75 s apart so they do not all open together.
-export function createDrawbridge({ city, scene, collisionWorld, audio, heightAt }) {
+export function createDrawbridge({ city, scene, collisionWorld, audio, heightAt, occupied = null }) {
   const edges = (city.roadEdges || []).filter(q => q.drawbridge);
-  const list = edges.map((e, k) => makeBridge({ city, scene, collisionWorld, audio, heightAt }, e, OFFSET + k * 75));
+  const list = edges.map((e, k) => makeBridge({ city, scene, collisionWorld, audio, heightAt, occupied }, e, OFFSET + k * 75));
   return {
     bridges: list, edge: edges[0] || null, phase: list[0] ? list[0].phase : null,
     skipTo(t) { list.forEach(b => b.skipTo(t)); },
@@ -37,7 +38,7 @@ export function createDrawbridge({ city, scene, collisionWorld, audio, heightAt 
   };
 }
 
-function makeBridge({ city, scene, collisionWorld, audio, heightAt }, e, offset) {
+function makeBridge({ city, scene, collisionWorld, audio, heightAt, occupied }, e, offset) {
   const N = city.roadNodes, A = N[e.from], B = N[e.to];
   const len = Math.hypot(B.x - A.x, B.z - A.z), ux = (B.x - A.x) / len, uz = (B.z - A.z) / len, hw = e.width / 2, deckY = A.elevation;
   const rx = uz, rz = -ux;                                         // right of travel A -> B
@@ -105,6 +106,8 @@ function makeBridge({ city, scene, collisionWorld, audio, heightAt }, e, offset)
     sides.forEach(sd => mkGate(pt, out, sd * (out > 0 ? 1 : -1)));
   });
 
+  e.gateBack = 5;                                                       // where the gates stand: traffic.js stops short of them
+  let held = 0;
   let clock = 0, lastBell = -9, hi = false, flashPhase = 0;
   const phase = { t: 0, angle: 0, bell: false, flash: false, gate: 1 };
   const apply = (p) => {
@@ -118,6 +121,8 @@ function makeBridge({ city, scene, collisionWorld, audio, heightAt }, e, offset)
     phase, edge: e, deckEdgeId: e.id, skipTo(t) { clock = t; },
     update(dt, camera) {
       clock += dt;
+      // the gates are down and the leaves are about to rise: wait until the last car is off the span (as the bridge keeper does), 25 s at most
+      { const p = bridgePhase(clock, offset); if (p.t >= 0 && p.t < 0.5 && held < 25 && occupied && occupied(e)) { clock -= dt; held += dt; } else if (p.t > 5) held = 0; }
       Object.assign(phase, bridgePhase(clock, offset));
       apply(phase);
       flashPhase += dt;

@@ -479,10 +479,10 @@ function respawnCar() {
 // this detects it instead, as an "offence" to build a ticketing/scoring system on top
 // of later, rather than hard-blocking the player's own car. Flags whenever the player
 // is on a one-way edge's roadway heading opposite to its allowed `from`->`to` direction.
-const oneWayEdges = (city.roadEdges || []).filter(e => e.oneWay).map(e => {
+const oneWayEdges = (city.roadEdges || []).filter(e => e.oneWay && !e.link).map(e => {
   const a = city.roadNodes[e.from], b = city.roadNodes[e.to];
   const len = Math.hypot(b.x - a.x, b.z - a.z) || 1;
-  return { ax: a.x, az: a.z, bx: b.x, bz: b.z, dirX: (b.x - a.x) / len, dirZ: (b.z - a.z) / len, halfWidth: e.width / 2 };
+  return { ax: a.x, az: a.z, bx: b.x, bz: b.z, dirX: (b.x - a.x) / len, dirZ: (b.z - a.z) / len, halfWidth: e.width / 2 - (e.throat ? 2.5 : 0) };
 });
 const wrongwayEl = document.getElementById('wrongway');
 let wrongWay = false;
@@ -808,7 +808,11 @@ function dashFrame(dt, rev) {
 const skids = createSkidMarks({ scene, heightAt: world.heightAt });
 const puffs = createPuffs({ scene, heightAt: world.heightAt, renderer });
 const audio = createAudio({ camera });
-const drawbridge = createDrawbridge({ city, scene, collisionWorld, audio, heightAt });
+const drawbridge = createDrawbridge({ city, scene, collisionWorld, audio, heightAt, occupied: e => {
+  if (traffic.cars.some(c => c.active && !c.knock && (c.edge === e || (c.conn && c.conn.next === e)))) return true;
+  const a = city.roadNodes[e.from], b = city.roadNodes[e.to], L = Math.hypot(b.x - a.x, b.z - a.z) || 1, s = ((car.x - a.x) * (b.x - a.x) + (car.z - a.z) * (b.z - a.z)) / L, l = Math.abs((car.x - a.x) * (b.z - a.z) - (car.z - a.z) * (b.x - a.x)) / L;
+  return s > 0 && s < L && l < e.width / 2 && Math.abs(car.y - (a.elevation || 0)) < 2 && Math.abs(car.speed) > 1;
+} });
 const boats = createBoats({ city, scene, drawbridge });
 const goldenGate = createGoldenGate({ city, scene });
 const port = createPort({ city, scene, collisionWorld });

@@ -4,7 +4,8 @@
 import { generateRoads } from './gen_network.js';
 import { CLASSES } from './network.js';
 import { BKINDS, FIELDS } from '../buildKinds.js';
-import { widenInterchanges } from '../hwLanes.js';
+import { layoutAuxLanes } from '../hwLanes.js';
+import { planHighwaySigns } from './hwSigns.js';
 import { buildEdgesByNode, intersectionClearance } from '../roadMath.js';
 import { BANK_W } from '../rivers.js';
 import { S, T, TP, fromWorld, LAKES, DECKS, SPOTS, MAP, X0, Y0, RIVERS, PARKS, LANDMARKS, STADIUM, districtAt, DISTRICTS } from './map.js';
@@ -54,13 +55,15 @@ export function buildChicago() {
   const edges = R.net.edges.map((e, i) => {
     const c = CL[e.line.cls];
     const o = { id: 'e' + i, from: idOf[e.from], to: idOf[e.to], width: c.width, type: c.type, structure: e.deckEdge ? ((R.net.nodes[e.from].elev + R.net.nodes[e.to].elev) / 2 < -0.5 ? 'tunnel' : 'bridge') : 'surface' };
-    if (e.deckEdge && (e.line.drawbridge || e.line.lowBridge) && deckCount.get(e.line) === 1) { o.drawbridge = true; o.sidewalks = false; }
+    if (e.deckEdge && (e.line.drawbridge || e.line.lowBridge) && (e.lift || deckCount.get(e.line) === 1)) { o.drawbridge = true; o.sidewalks = false; }
     if (e.deckEdge && e.line.name === 'Golden Gate Bridge') o.landmark = 'goldengate';
     if (c.lanes) o.lanes = c.lanes;
     o.speedLimit = c.speedLimit;
-    if (e.line.cls === 'hw' || e.line.cls === 'hwEnd2' || e.line.cls === 'hwMid' || e.line.cls === 'ramp') o.sidewalks = false;
+    if (c.sidewalks === false) o.sidewalks = false;
     if (e.line.cls === 'ramp') { o.oneWay = true; o.ramp = true; o.lanes = 1; }
-    if (e.line.cls === 'hw' || e.line.cls === 'hwEnd' || e.line.cls === 'hwEnd2' || e.line.cls === 'hwMid') o.oneWay = true;
+    if (c.type === 'highway') o.oneWay = true;
+    if (c.throat) o.throat = true;
+    if (c.link) { o.link = true; o.ramp = true; o.lanes = 1; if (e.line.entry) o.entry = true; }
     if (e.line.oneWay) o.oneWay = true;
     if (e.line.trees) o.trees = e.line.trees;
     if (e.line.tram) o.tram = true;
@@ -69,43 +72,15 @@ export function buildChicago() {
     if (e.line.ped) { o.ped = true; o.speedLimit = 15; }
     if (e.line.ring) { o.ring = true; o.speedLimit = 40; }          // a roundabout's ring: one way, and the traffic on it has the right of way
     o.cls = e.line.cls;
-    if (c.type === 'highway' || e.line.cls === 'hwEnd2' || e.line.cls === 'hwMid') o.interstate = true;       // interstate-class for the traffic: lane choice, exits, merging (the two end sections are arterial-class roads)
+    if (c.type === 'highway' && !c.link) o.interstate = true;
     return o;
   });
-  widenInterchanges(nodes, edges, globalThis.__hw, R.H.length >= 2 ? [R.H[0], R.H[R.H.length - 1]] : []);                    // the extra interchange lane (hwLanes.js)
+  layoutAuxLanes(nodes, edges);                    // the deceleration / acceleration lanes (hwLanes.js)
   const byNode = buildEdgesByNode(edges);
   const other = (e, id) => (e.from === id ? e.to : e.from);
 
-  // exits: tag the first edge of every exit slip road, with the next exits on that carriageway
-  const ixs = R.IX.filter(x => x.P);
-  const EXTRA_S = [{ no: 53, label: 'Chinatown' }, { no: 54, label: 'McCormick Pl' }];
-  const EXTRA_N = [{ no: 50, label: 'Gold Coast' }, { no: 49, label: 'Lincoln Park' }];
-  R.ramps.filter(r => r.kind === 'exit').forEach(r => {
-    const ix = r.ix, sorted = ixs.slice().sort((a, b) => (r.f > 0 ? a.hs - b.hs : b.hs - a.hs));
-    const idx = sorted.indexOf(ix);
-    const list = sorted.slice(idx + 1).map(x => ({ no: 50 + x.no, label: x.label })).concat(r.f > 0 ? EXTRA_S : EXTRA_N);
-    const miles = ['2 MILES', '4 MILES'];
-    const a = nodes[Object.keys(nodes).find(id => dist([nodes[id].x, nodes[id].z], r.pts[0]) < 3.5)];
-    const firstId = Object.keys(nodes).find(id => dist([nodes[id].x, nodes[id].z], r.pts[0]) < 3.5);
-    const e = edges.find(x => x.ramp && x.from === firstId && dist([nodes[x.to].x, nodes[x.to].z], r.pts[1]) < 140);
-    if (e) e.exit = { no: 50 + ix.no, label: ix.label, next: list.slice(0, 2).map((x, i) => ({ ...x, dist: miles[i] })) };
-    else warnings.push('exit edge not found for ' + ix.label);
-  });
-
-  // "next exits" boards for each carriageway: after every interchange and near each end
-  const hwSigns = [];
-  if (R.H.length >= 2) {
-    const total = polyLen(R.H), miles = ['2 MILES', '4 MILES'];
-    [1, -1].forEach(f => {
-      const ahead = sPos => ixs.filter(x => (f > 0 ? x.hs > sPos + 40 : x.hs < sPos - 40)).sort((a, b) => f > 0 ? a.hs - b.hs : b.hs - a.hs)
-        .map(x => ({ no: 50 + x.no, label: x.label })).concat(f > 0 ? EXTRA_S : EXTRA_N).slice(0, 2).map((x, i) => ({ ...x, dist: miles[i] }));
-      const stations = [f > 0 ? 130 : total - 130].concat(ixs.map(x => x.hs + f * (R.ENTRY_END + 90))).filter(s => s > 100 && s < total - 100);
-      stations.forEach(s => {
-        const h = atLen(R.H, s), d = { x: f * h.dx, z: f * h.dz };
-        hwSigns.push({ x: r2(h.x + (-h.dz) * f * R.CAR_OFF), z: r2(h.z + h.dx * f * R.CAR_OFF), d: { x: r2(d.x * 1000) / 1000, z: r2(d.z * 1000) / 1000 }, next: ahead(s) });
-      });
-    });
-  }
+  // the overhead signs (hwSigns.js)
+  const hwSigns = planHighwaySigns({ R, nodes, edges, cityName: MAP.city === 'sf' ? 'SAN FRANCISCO' : 'CHICAGO' });
 
   // ---------------------------------------------------------------- spatial lookups
   const BUCKET = 64;
@@ -152,7 +127,7 @@ export function buildChicago() {
     const es = byNode[id];
     if (es.length < 3 || nodes[id].elevation > 0.5) return;
     const art = es.filter(arterial);
-    if (art.length >= 2 && es.length <= 5 && !es.some(e => e.ramp || e.cls === 'hw' || e.ring) && es.every(e => e.structure !== 'bridge')) signalNodes.push(id);
+    if (art.length >= 2 && es.length <= 5 && !es.some(e => e.ramp || e.type === 'highway' || e.ring) && es.every(e => e.structure !== 'bridge')) signalNodes.push(id);
   });
   const spawnC = T(X0, Y0);
   function signalPole(nodeId, approachId) {
@@ -212,6 +187,7 @@ export function buildChicago() {
     const ux = (b[0] - a[0]) / L, uz = (b[1] - a[1]) / L, sd = A.apronSide || 1, vx = -uz * sd, vz = ux * sd;      // v: towards the apron and the terminal
     for (let d = -40; d <= L + 40; d += 30) { const x = a[0] + ux * d, z = a[1] + uz * d; blockedRects.push([x - R, z - R, x + R, z + R], [x + vx * 100 - 72, z + vz * 100 - 72, x + vx * 100 + 72, z + vz * 100 + 72]); }
   }
+  if (R.cloverAt) { const [x, z] = R.cloverAt; blockedRects.push([x - 172, z - 172, x + 172, z + 172]); }        // nothing is built inside the loops of the cloverleaf
   const driveways = [];           // {x,z,hw}: where a forecourt / car park meets the street - no kerb, no parked cars, no props across it
   const shops = [];
   const SHOP_SPECS = SPOTS.shops;
@@ -677,7 +653,7 @@ export function buildChicago() {
   const propOK = (x, z, minGap, list) => !list.some(p => Math.abs(p.x - x) < minGap && Math.abs(p.z - z) < minGap && dist([p.x, p.z], [x, z]) < minGap);
   const lampList = [];
   edges.forEach(e => {
-    if (e.cls === 'hw' || e.cls === 'hwEnd' || e.cls === 'hwEnd2' || e.cls === 'hwMid' || e.cls === 'ramp' || e.structure === 'bridge' || e.structure === 'tunnel') return;
+    if (e.type === 'highway' || e.cls === 'ramp' || e.structure === 'bridge' || e.structure === 'tunnel') return;
     const spacing = e.cls === 'six' ? 26 : e.cls === 'four' ? 28 : e.cls === 'two' ? 30 : 0;   // a regular pattern: a lamp every ~32-38 m, alternating sides, so the whole street is lit
     if (!spacing) return;
     const a = nodes[e.from], b = nodes[e.to], len = Math.hypot(b.x - a.x, b.z - a.z);
@@ -709,18 +685,6 @@ export function buildChicago() {
       if (x > Math.min(x0, x1) - m && x < Math.max(x0, x1) + m && z > Math.min(z0, z1) - m && z < Math.max(z0, z1) + m) return true;
     }
     return false;
-  }
-  // the road out of town: overhead boards. Outbound they count down to the tunnel and the city beyond it; inbound they welcome you to this one.
-  if (R.OUT) {
-    const O = R.OUT, here = MAP.city === 'sf' ? 'SAN FRANCISCO' : 'CHICAGO', shield = (O.name.match(/\d+/) || [''])[0];
-    const km = u => { const k = u * 1.25 / 1000; return k < 0.95 ? Math.round(k * 10) * 100 + ' m' : (Math.round(k * 2) / 2) + ' km'; };
-    const board = (sv, f, dest) => { const h = atLen(O.pts, sv); hwSigns.push({ x: r2(h.x + (-h.dz) * f * O.off), z: r2(h.z + h.dx * f * O.off), d: { x: r2(f * h.dx * 1000) / 1000, z: r2(f * h.dz * 1000) / 1000 }, dest }); };
-    const S0 = O.start, slot = sv => S0 + 46 * Math.round((sv - S0) / 46) + 23;                 // half way between two median lamps
-    [0.04, 0.4, 0.72].forEach(k => { const sv = slot(S0 + (O.total - S0) * k); board(sv, 1, { title: O.sign, sub: O.name + '   ' + km(O.total - sv), shield }); });
-    board(slot(O.total - 210), 1, { title: O.sign, sub: 'Tunnel   ' + km(210), shield });
-    board(slot(O.total - 330), -1, { title: here, sub: O.name + '   ' + km(O.total - 330), shield });
-    board(slot(S0 + (O.total - S0) * 0.45), -1, { title: here, sub: 'City centre   ' + km(O.total * 0.45), shield });
-    board(slot(S0 + 120), -1, { title: here, sub: 'Welcome', shield });
   }
   // the road out of town: tall twin-headed sodium lamps down the median, one every ~58 m, all the way to the tunnel
   if (R.OUT) for (let sv = R.OUT.start; sv < R.OUT.total - 14; sv += 46) {
