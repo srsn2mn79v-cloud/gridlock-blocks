@@ -697,8 +697,8 @@ export function createRaces({ city, scene, heightAt, car, world, districtName, t
     offering: () => (!!offer || !!menuR) && !run,
     abort: reason => end(reason),
     markers: () => {
-      const out = plan.map(r => ({ x: r.start.x, z: r.start.z, color: RACE_KINDS[r.kind].color, label: RACE_KINDS[r.kind].label }));
-      if (run && run.r.checkpoints.length) { const c = run.r.checkpoints[run.cp], c2 = run.r.checkpoints[run.cp + 1]; if (c2) out.push({ x: c2[0], z: c2[1], color: '#ffffff', label: '2' }); if (c) out.push({ x: c[0], z: c[1], color: '#ffd21f', label: '▶' }); }
+      const out = plan.map(r => ({ x: r.start.x, z: r.start.z, color: RACE_KINDS[r.kind].color, label: RACE_KINDS[r.kind].label, k: 'race-' + r.kind, shape: 'flag', fixed: true }));
+      if (run && run.r.checkpoints.length) { const c = run.r.checkpoints[run.cp], c2 = run.r.checkpoints[run.cp + 1]; if (c2) out.push({ x: c2[0], z: c2[1], color: '#ffffff', label: '2', k: 'checkpoint2' }); if (c) out.push({ x: c[0], z: c[1], color: '#ffd21f', label: '▶', k: 'checkpoint' }); }
       return out;
     },
     route: () => (run && run.r.kind !== 'drift' ? run.r.pts.concat() : null),

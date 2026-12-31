@@ -14,6 +14,9 @@ const ROAD = {
   highway: { casing: '#c98a22', fill: '#f9b84c', extra: 2.2 }
 };
 
+import { drawMarker, drawArrow, fillLegend } from './mapIcons.js';
+const onTop = list => list.filter(m => !m.shape).concat(list.filter(m => m.shape === 'metro'), list.filter(m => m.shape === 'flag'));        // stations and race flags are never hidden under another pin
+
 export function createMinimap(city, roadsGroup) {
   const el = document.createElement('canvas');
   el.id = 'minimap';
@@ -97,14 +100,11 @@ export function createMinimap(city, roadsGroup) {
       ctx.strokeStyle = 'rgba(47,124,246,.85)'; ctx.lineWidth = 4; ctx.lineJoin = 'round'; ctx.lineCap = 'round'; ctx.stroke();
       ctx.restore();
     }
-    if (extras && extras.markers) extras.markers.forEach(m => {
+    if (extras && extras.markers) onTop(extras.markers).forEach(m => {
       let x = px(m.x), y = py(m.z), edge = false;
-      const cx = Math.max(10, Math.min(W - 10, x)), cy = Math.max(10, Math.min(H - 10, y));
+      const flag = m.shape === 'flag', cx = Math.max(10, Math.min(W - (flag ? 24 : 10), x)), cy = Math.max(flag ? 28 : 10, Math.min(H - (flag ? 4 : 10), y));       // (a flag stands above its foot, to the right)
       if (cx !== x || cy !== y) { edge = true; x = cx; y = cy; }
-      ctx.beginPath(); ctx.arc(x, y, edge ? 7 : 9, 0, Math.PI * 2);
-      ctx.fillStyle = m.color; ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
-      ctx.fillStyle = '#111'; ctx.font = 'bold 10px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText(m.label, x, y + 0.5);
+      drawMarker(ctx, m, x, y, edge ? 7 : flag || m.shape ? 8 : 9);
     });
 
     ctx.fillStyle = '#e53935'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5;
@@ -118,9 +118,7 @@ export function createMinimap(city, roadsGroup) {
     // the player: a blue arrow pointing the way the car faces (world forward = (sin h, cos h))
     const ang = Math.atan2(-Math.cos(car.heading), -Math.sin(car.heading));
     ctx.translate(W / 2, H / 2); ctx.rotate(ang);
-    ctx.fillStyle = '#2f7cf6'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(9, 0); ctx.lineTo(-6, 6); ctx.lineTo(-3, 0); ctx.lineTo(-6, -6); ctx.closePath();
-    ctx.fill(); ctx.stroke();
+    drawArrow(ctx);
     ctx.restore();
   }
 
@@ -128,19 +126,27 @@ export function createMinimap(city, roadsGroup) {
   // ---- the whole-city map (M, or tap the minimap): the same picture fitted to the screen, with every pin ----
   const full = document.createElement('div');
   full.id = 'fullmap';
-  full.innerHTML = '<canvas></canvas><div class="fmhead"><span class="fmt">City map</span> <small class="fmh">· drag to move, scroll or pinch to zoom, M / Esc to close</small></div><div class="fmbtns"><button data-z="in">+</button><button data-z="out">−</button><button data-z="home">⌂</button><button data-z="close">✕</button></div><div class="fmleg"></div>';
+  full.innerHTML = '<canvas></canvas><div class="fmhead"><span class="fmt">City map</span> <small class="fmh">· drag to move, scroll or pinch to zoom, M / Esc to close</small></div><div class="fmbtns"><button data-z="in">+</button><button data-z="out">−</button><button data-z="home">⌂</button><button data-z="close">✕</button></div><div class="fmleg"><header><b>Legend</b><button type="button" aria-label="Hide the legend">Hide</button></header><div class="fmlist"></div></div><button type="button" class="fmshow">Legend</button>';
   document.body.appendChild(full);
   const fcv = full.querySelector('canvas'), fctx = fcv.getContext('2d');
   const st = document.createElement('style');
   st.textContent = `#fullmap { position: fixed; inset: 0; z-index: 25; display: none; background: rgba(8,12,18,.88); cursor: grab; touch-action: none; }
     #fullmap .fmbtns { position: absolute; right: 10px; top: 10px; display: flex; flex-direction: column; gap: 6px; } #fullmap .fmbtns button { width: 38px; height: 38px; border: 0; border-radius: 10px; background: rgba(255,255,255,.9); color: #111; font: 800 20px system-ui; cursor: pointer; }
-    #fullmap canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
-    #fullmap .fmhead { position: absolute; left: 0; right: 0; top: 10px; text-align: center; color: #fff; font: 700 18px system-ui, sans-serif; text-shadow: 0 1px 6px #000; pointer-events: none; }
+    #fullmap > canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+    #fullmap .fmhead { position: absolute; left: 0; right: 0; padding: 0 56px; top: 10px; text-align: center; color: #fff; font: 700 18px system-ui, sans-serif; text-shadow: 0 1px 6px #000; pointer-events: none; }
     #fullmap .fmhead small { font-weight: 400; font-size: 12px; opacity: .8; }
-    #fullmap .fmleg { position: absolute; left: 0; right: 0; bottom: 10px; text-align: center; color: #dfe8f2; font: 12px system-ui, sans-serif; pointer-events: none; text-shadow: 0 1px 4px #000; }
+#fullmap .fmleg { position: absolute; left: 12px; bottom: 12px; width: 372px; max-width: calc(100% - 24px); max-height: calc(100% - 64px); display: flex; flex-direction: column; box-sizing: border-box; background: rgba(16,22,31,.94); border: 1px solid rgba(255,255,255,.16); border-radius: 10px; color: #eef3f9; font: 13px/1.25 system-ui, sans-serif; cursor: default; overflow: hidden; }
+    #fullmap .fmleg header { display: flex; align-items: center; justify-content: space-between; padding: 4px 4px 4px 14px; border-bottom: 1px solid rgba(255,255,255,.12); font-size: 15px; }
+    #fullmap .fmleg header button { min-width: 56px; height: 36px; border: 0; background: none; color: #9fc4ff; font: 600 13px system-ui, sans-serif; cursor: pointer; }
+    #fullmap .fmlist { overflow-y: auto; touch-action: pan-y; overscroll-behavior: contain; padding: 8px 14px 10px; columns: 2; column-gap: 16px; }
+    #fullmap .fmlist section { break-inside: avoid; margin: 0 0 8px; }
+    #fullmap .fmlist h4 { margin: 0 0 3px; font: 600 12px system-ui, sans-serif; color: #9fb0c4; }
+    #fullmap .fmrow { display: flex; align-items: center; gap: 8px; min-height: 25px; } #fullmap .fmrow canvas { flex: none; } #fullmap .fmrow small { display: block; font-size: 11px; color: #9fb0c4; }
+    #fullmap .fmshow { position: absolute; left: 12px; bottom: 12px; height: 40px; padding: 0 16px; border: 0; border-radius: 10px; background: rgba(255,255,255,.92); color: #111; font: 700 14px system-ui, sans-serif; cursor: pointer; }
+    #fullmap.legoff .fmleg, #fullmap:not(.legoff) .fmshow { display: none; }
     #minimap { cursor: pointer; }`;
   document.head.appendChild(st);
-  let fullOpen = false, fbase = null, lastFull = 0;
+  let fullOpen = false, lastFull = 0, legKey = '';
   const fullRect = (() => {   // the drawn part of the offscreen map worth showing (roads +/- a margin), in offscreen pixels
     const m = 70, x0 = toU(realBounds.maxX + m), x1 = toU(realBounds.minX - m), y0 = toV(realBounds.maxZ + m), y1 = toV(realBounds.minZ - m);
     return { x0, y0, w: x1 - x0, h: y1 - y0 };
@@ -153,7 +159,7 @@ export function createMinimap(city, roadsGroup) {
     if (now - lastFull < 60) return;
     lastFull = now;
     if (fcv.width !== Math.round(cw * dp) || fcv.height !== Math.round(ch * dp)) { fcv.width = Math.round(cw * dp); fcv.height = Math.round(ch * dp); }
-    const topPad = 44, botPad = 40, aw = cw - 24, ah = ch - topPad - botPad;
+    const topPad = 44, botPad = 14, aw = cw - 24, ah = ch - topPad - botPad;
     const f = Math.min(aw / fullRect.w, ah / fullRect.h), scale = f * zoom, midY = topPad + ah / 2;
     view = { f, scale, cw, ch, cy: midY };
     fctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -175,17 +181,21 @@ export function createMinimap(city, roadsGroup) {
       fctx.font = 'bold 11px system-ui'; fctx.textAlign = 'center'; fctx.textBaseline = 'middle'; fctx.lineWidth = 3; fctx.strokeStyle = 'rgba(0,0,0,.7)'; fctx.fillStyle = d.color;
       fctx.strokeText(d.name.toUpperCase(), X(d.cx), Y(d.cz)); fctx.fillText(d.name.toUpperCase(), X(d.cx), Y(d.cz));
     });
-    const pin = (x, z, color, label, r) => {
-      const px = X(x), py = Y(z);
-      fctx.beginPath(); fctx.arc(px, py, r, 0, Math.PI * 2); fctx.fillStyle = color; fctx.fill(); fctx.strokeStyle = '#fff'; fctx.lineWidth = 2; fctx.stroke();
-      if (label) { fctx.fillStyle = '#111'; fctx.font = 'bold ' + Math.round(r * 1.1) + 'px system-ui'; fctx.textAlign = 'center'; fctx.textBaseline = 'middle'; fctx.fillText(label, px, py + 0.5); }
-    };
     if (extras && extras.route && extras.route.length > 1) {
       fctx.beginPath(); extras.route.forEach(([x, z], i) => (i ? fctx.lineTo(X(x), Y(z)) : fctx.moveTo(X(x), Y(z))));
       fctx.strokeStyle = 'rgba(47,124,246,.85)'; fctx.lineWidth = 4; fctx.lineJoin = 'round'; fctx.stroke();
     }
-    (extras && extras.markers || []).forEach(m => pin(m.x, m.z, m.color, m.label, 9));
-    checkpoints.forEach(cp => { if (!cp.hit) pin(cp.x, cp.z, '#e53935', '', 4.5); });
+    const marks = onTop(extras && extras.markers || []);
+    const metros = marks.filter(m => m.shape === 'metro').map(m => [X(m.x), Y(m.z)]);
+    marks.forEach(m => { const x = X(m.x), y = Y(m.z); drawMarker(fctx, m, x, y, 9, m.shape === 'flag' && metros.some(([a, b]) => a > x + 4 && a < x + 36 && Math.abs(b - (y - 19)) < 20)); });         // (a flag that would cover a metro sign flies to the other side)
+    if (zoom >= 2) marks.forEach(m => {          // close enough: the metro stations by name
+      if (m.k !== 'metro' || !m.name) return;
+      fctx.font = '700 11px system-ui, sans-serif'; fctx.textAlign = 'center'; fctx.textBaseline = 'top'; fctx.lineWidth = 3.5; fctx.lineJoin = 'round'; fctx.strokeStyle = '#fff'; fctx.fillStyle = '#1b222c';
+      fctx.strokeText(m.name, X(m.x), Y(m.z) + 14); fctx.fillText(m.name, X(m.x), Y(m.z) + 14);
+    });
+    checkpoints.forEach(cp => { if (!cp.hit) drawMarker(fctx, { color: '#e53935' }, X(cp.x), Y(cp.z), 4.5); });
+    const hasRoute = !!(extras && extras.route && extras.route.length > 1), lk = [...new Set(marks.map(m => m.k + (m.line || '')))].sort().join() + hasRoute;
+    if (lk !== legKey) { legKey = lk; fillLegend(full.querySelector('.fmlist'), marks, hasRoute); }
     // you: a big arrow with a pulsing ring so it is easy to find
     const t = performance.now() / 1000, px = X(car.x), py = Y(car.z);
     fctx.beginPath(); fctx.arc(px, py, 14 + 5 * Math.sin(t * 4), 0, Math.PI * 2); fctx.strokeStyle = 'rgba(47,124,246,.7)'; fctx.lineWidth = 3; fctx.stroke();
@@ -195,8 +205,12 @@ export function createMinimap(city, roadsGroup) {
     fctx.restore();
     fctx.fillStyle = '#fff'; fctx.font = 'bold 12px system-ui'; fctx.textAlign = 'center'; fctx.textBaseline = 'bottom'; fctx.fillText('YOU', px, py - 18);
   }
-  const legend = full.querySelector('.fmleg');
-  legend.innerHTML = '🔵 you &nbsp; <b style="color:#ffd21f">⌂</b> apartments (green = yours) &nbsp; <b style="color:#4aa3ff">P</b> your garage gate &nbsp; <b style="color:#19c6b7">RE</b> estate agents &nbsp; <b>D P R T B</b> dealer · performance · paint · tuning · body shops &nbsp; <b style="color:#ff4d4d">DR</b> drag · <b style="color:#ff9f1c">DF</b> drift · <b style="color:#3b82f6">CI</b> circuit · <b style="color:#2ee66b">SP</b> sprint races';
+  // the legend: open on a big screen, one button on a phone (where it would cover half the map); the choice is remembered on this device
+  const setLegend = (on, keep) => { full.classList.toggle('legoff', !on); if (keep) try { localStorage.setItem('gridlock-legend', on ? '1' : '0'); } catch (e) { /* private mode */ } };
+  { let v = null; try { v = localStorage.getItem('gridlock-legend'); } catch (e) { /* private mode */ } setLegend(v ? v === '1' : innerWidth >= 1000 && innerHeight >= 560); }
+  full.querySelector('.fmleg header button').addEventListener('click', () => setLegend(false, true));
+  full.querySelector('.fmshow').addEventListener('click', () => setLegend(true, true));
+  full.querySelectorAll('.fmleg, .fmshow').forEach(n => ['pointerdown', 'pointerup', 'wheel'].forEach(t => n.addEventListener(t, e => e.stopPropagation(), { passive: true })));       // reading the legend does not move the map
   let escAt = -1e9;
   addEventListener('keydown', e => {
     if (e.repeat || (e.target && e.target.closest && e.target.closest('input,textarea'))) return;
@@ -207,7 +221,9 @@ export function createMinimap(city, roadsGroup) {
   const centreOnCar = () => { const car = lastCar; if (!car) return; zoom = 3; cu = toU(car.x); cv = toV(car.z); clampView(); };
   const setFull = v => { if (!v && tapOff) tapOff(); if (v && !fullOpen && !pickCb) centreOnCar(); fullOpen = v; lastFull = 0; full.style.display = v ? 'block' : 'none'; if (!v) { pickCb = null; full.querySelector('.fmt').textContent = 'City map'; full.querySelector('.fmh').textContent = '· drag to move, scroll or pinch to zoom, M / Esc to close'; } };
   el.addEventListener('click', () => setFull(true));
-  const clampView = () => { zoom = Math.max(1, Math.min(8, zoom)); cu = Math.max(fullRect.x0, Math.min(fullRect.x0 + fullRect.w, cu)); cv = Math.max(fullRect.y0, Math.min(fullRect.y0 + fullRect.h, cv)); lastFull = 0; };
+  const clampView = () => { zoom = Math.max(1, Math.min(8, zoom)); lastFull = 0;
+    const sc = view.f * zoom, t = 1 - 0.7 * Math.min(1, zoom - 1), mx = Math.min(fullRect.w / 2, view.cw / 2 / sc * t), my = Math.min(fullRect.h / 2, view.ch / 2 / sc * t);       // zoomed right out the whole city sits in the middle; closer in you can pan to every edge
+    cu = Math.max(fullRect.x0 + mx, Math.min(fullRect.x0 + fullRect.w - mx, cu)); cv = Math.max(fullRect.y0 + my, Math.min(fullRect.y0 + fullRect.h - my, cv)); };
   const zoomAt = (k, sx, sy) => {       // zoom by factor k keeping the map point under (sx, sy) fixed
     const before = { u: cu + (sx - view.cw / 2) / view.scale, v: cv + (sy - view.cy) / view.scale };
     zoom *= k; zoom = Math.max(1, Math.min(8, zoom)); const sc = view.f * zoom;

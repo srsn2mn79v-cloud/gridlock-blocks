@@ -465,8 +465,8 @@ export function createTaxi({ city, scene, heightAt, snowing = () => false }) {
     mapExtras() {
       if (state === 'off' || !fare) return null;
       const markers = [];
-      if (state === 'pickup') markers.push({ x: fare.pick.x, z: fare.pick.z, color: '#ffd400', label: 'P' });
-      else markers.push({ x: fare.drop.x, z: fare.drop.z, color: '#3ddc84', label: 'D' });
+      if (state === 'pickup') markers.push({ x: fare.pick.x, z: fare.pick.z, color: '#ffd400', label: 'P', k: 'pickup' });
+      else markers.push({ x: fare.drop.x, z: fare.drop.z, color: '#3ddc84', label: 'D', k: 'dropoff' });
       return { markers, route };
     }
   };

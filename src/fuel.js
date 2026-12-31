@@ -247,6 +247,6 @@ export function createFuel({ city, scene, heightAt, car, world, active = () => t
   return {
     update, colliders, stations, tank, tankL,
     level: () => litres() / cap(), litres, premium: () => (tank().type === 'premium' ? 1 : 0), range: rangeKm,
-    markers: () => stations.map(s => ({ x: s.x, z: s.z, color: '#38e07b', label: '⛽' }))
+    markers: () => stations.map(s => ({ x: s.x, z: s.z, color: '#38e07b', label: '⛽', k: 'fuel' }))
   };
 }

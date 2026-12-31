@@ -1376,14 +1376,14 @@ export function createWorld({ tunnels = null, transit = null, setGarageHoles, ci
     targets.forEach(t => {
       if (!all && t.kind !== 'shop' && Math.hypot(t.x - px, t.z - pz) > 170) return;   // shops are always pinned
       if (t.kind === 'metro') return;                     // (the metro stations are drawn by main.js with the other transport markers)
-      if (t.kind === 'gate') { out.push({ x: t.x, z: t.z, color: '#4aa3ff', label: 'P' }); return; }
-      if (t.kind === 'agent') { out.push({ x: t.x, z: t.z, color: '#19c6b7', label: 'RE' }); return; }
-      if (t.kind === 'store') { out.push({ x: t.x, z: t.z, color: t.data.gym ? '#ff7a1a' : '#ff5fa8', label: t.data.gym ? 'G' : 'C' }); return; }
-      out.push({ x: t.x, z: t.z, color: t.kind === 'apt' ? (save.apts[t.id] ? '#5cff8a' : '#ffd21f') : SHOP_KINDS[t.data.kind].color, label: t.kind === 'apt' ? '⌂' : ({ dealer: 'D', perf: 'P', paint: 'R', tuning: 'T', body: 'B' })[t.data.kind] });
+      if (t.kind === 'gate') { out.push({ x: t.x, z: t.z, color: '#4aa3ff', label: '🔑', k: 'garage' }); return; }
+      if (t.kind === 'agent') { out.push({ x: t.x, z: t.z, color: '#19c6b7', label: 'RE', k: 'agent' }); return; }
+      if (t.kind === 'store') { out.push({ x: t.x, z: t.z, color: t.data.gym ? '#ff7a1a' : '#ff5fa8', label: t.data.gym ? 'G' : 'C', k: t.data.gym ? 'gym' : 'clothes' }); return; }
+      out.push({ x: t.x, z: t.z, color: t.kind === 'apt' ? (save.apts[t.id] ? '#5cff8a' : '#ffd21f') : SHOP_KINDS[t.data.kind].color, label: t.kind === 'apt' ? '⌂' : ({ dealer: 'D', perf: 'P', paint: 'R', tuning: 'T', body: 'B' })[t.data.kind], k: t.kind === 'apt' ? (save.apts[t.id] ? 'apt-own' : 'apt') : t.data.kind });
     });
     if (onFoot) {
       let cx = car.x, cz = car.z;
-      if (cx != null && (all || Math.hypot(cx - px, cz - pz) < 170)) out.push({ x: cx, z: cz, color: '#ff8a3d', label: '🚗' });
+      if (cx != null && (all || Math.hypot(cx - px, cz - pz) < 170)) out.push({ x: cx, z: cz, color: '#ff8a3d', label: '🚗', k: 'mycar' });
     }
     return out;
   }

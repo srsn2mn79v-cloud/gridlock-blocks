@@ -599,7 +599,9 @@ function camBlocked(x, z) {
 // markers that would sit on top of each other on the map are fanned out sideways so each stays readable
 function spreadMarkers(list) {
   const out = [];
+  list.filter(m => m.fixed).forEach(m => out.push({ ...m }));                 // metro stations and race starts stay exactly where they are; the rest makes room
   list.forEach(m => {
+    if (m.fixed) return;
     const near = out.filter(o => Math.hypot(o.x - m.x, o.z - m.z) < 30);
     if (!near.length) { out.push({ ...m }); return; }
     const k = near.length, side = k % 2 ? 1 : -1, step = Math.ceil(k / 2) * 26;
@@ -612,15 +614,15 @@ const transitScene = createTransitScene({ scene, transit, heightAt });
 const transitMarkers = all => {
   const out = [];
   if (world.mode !== 'city') return out;
-  if (airport && airport.gate) out.push({ x: airport.gate.px, z: airport.gate.pz, color: '#ffffff', label: '✈', big: true });   // the airport (Departures gate)
-  tunnels.portals.forEach(q => out.push({ x: q.x, z: q.z, color: '#ffcc00', label: '▼' }));
-  if (transit.depot) out.push({ x: transit.depot.x, z: transit.depot.z, color: '#ffffff', label: '🚌', big: true });   // the bus depot (a white pin with a bus, so it is not mistaken for a bus stop)
-  ((transit.metro && transit.metro.lines) || []).forEach(l => l.stations.forEach(s => { const sh = (tunnels.stairs || []).find(t => t.S.st === s); out.push({ x: sh ? sh.px : s.x, z: sh ? sh.pz : s.z, color: '#' + l.color.toString(16).padStart(6, '0'), label: 'M' }); }));
-  transit.stands.forEach(s => { if (all || Math.hypot(s.x - car.x, s.z - car.z) < 500) out.push({ x: s.x, z: s.z, color: '#f2c200', label: 'T' }); });
-  if (!all) transit.stops.forEach(s => { if (Math.hypot(s.x - car.x, s.z - car.z) < 260) out.push({ x: s.x, z: s.z, color: '#4aa3ff', label: 'b' }); });
+  if (airport && airport.gate) out.push({ x: airport.gate.px, z: airport.gate.pz, color: '#ffffff', label: '✈', k: 'airport' });   // the airport (Departures gate)
+  tunnels.portals.forEach(q => out.push({ x: q.x, z: q.z, color: '#ffcc00', label: '▼', k: 'tunnel' }));
+  if (transit.depot) out.push({ x: transit.depot.x, z: transit.depot.z, color: '#ffffff', label: '🚌', k: 'depot' });   // the bus depot (a white pin with a bus, so it is not mistaken for a bus stop)
+  ((transit.metro && transit.metro.lines) || []).forEach(l => l.stations.forEach(s => { const sh = (tunnels.stairs || []).find(t => t.S.st === s); out.push({ x: sh ? sh.px : s.x, z: sh ? sh.pz : s.z, color: '#' + l.color.toString(16).padStart(6, '0'), label: 'M', k: 'metro', shape: 'metro', fixed: true, line: l.name, name: s.name }); }));
+  transit.stands.forEach(s => { if (all || Math.hypot(s.x - car.x, s.z - car.z) < 500) out.push({ x: s.x, z: s.z, color: '#20262e', label: '🚕', k: 'taxi' }); });
+  if (!all) transit.stops.forEach(s => { if (Math.hypot(s.x - car.x, s.z - car.z) < 260) out.push({ x: s.x, z: s.z, color: '#4aa3ff', label: 'b', k: 'busstop' }); });
   return out;
 };
-const stationMarkers = (all) => (world.mode !== 'city' ? [] : (city.stations || []).filter(st => all || Math.hypot(st.x - car.x, st.z - car.z) < 260).map(st => ({ x: st.door.x, z: st.door.z, color: st.kind === 'hospital' ? '#ff4d4d' : st.kind === 'police' ? '#4a86ff' : st.kind === 'market' ? '#38d96a' : '#ff9a2e', label: st.kind === 'hospital' ? '✚' : st.kind === 'police' ? 'PD' : st.kind === 'market' ? '🛒' : 'FD' })));
+const stationMarkers = (all) => (world.mode !== 'city' ? [] : (city.stations || []).filter(st => st.kind !== 'market').filter(st => all || Math.hypot(st.x - car.x, st.z - car.z) < 260).map(st => ({ x: st.door.x, z: st.door.z, color: st.kind === 'hospital' ? '#ff4d4d' : st.kind === 'police' ? '#4a86ff' : '#ff9a2e', label: st.kind === 'hospital' ? '✚' : st.kind === 'police' ? 'PD' : 'FD', k: st.kind === 'hospital' || st.kind === 'police' ? st.kind : 'fire' })));
 let mapExtra = { route: null, markers: [] }, mapExtraT = -1e9;
 const mapExtras = (all) => { const tx = taxi.mapExtras() || bus.mapExtras(); return { route: races.route() || (tx && tx.route), markers: spreadMarkers((tx ? tx.markers : []).concat(world.mapMarkers(all), races.markers(), fuel.markers(), transitMarkers(all), stationMarkers(all))) }; };
 

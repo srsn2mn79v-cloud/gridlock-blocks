@@ -12,6 +12,12 @@ modules instead of one HTML file, so it's the base to keep building on.
 
 - **iPhone sound:** audio now starts on touchend / click / keydown (the only events iPhone Safari accepts), every touch retries until the audio context is running (also after a lock or call, when iOS leaves it `interrupted`), the page asks to play as media (`navigator.audioSession.type = 'playback'`) and plays a silent looping audio element so the hardware silent switch no longer mutes Web Audio. Untested on a real iPhone.
 
+## Round: map signs and legend (2026-12-31)
+
+- `src/mapIcons.js` draws every map marker (small map, city map, legend) from its kind `k`: round pins for places, square signs with the station name for the metro, flags for race starts. A new marker needs a `k` and a line in `LEGEND`.
+- The legend is a panel that lists only what is on the current map; it starts closed on phones, and the choice is remembered.
+- Supermarkets are no longer on the map (they are still in the city). Taxi stands and your garage have their own signs, because they looked the same as the tuning and performance shops.
+
 ## Round: interstate rebuilt, new AI drivers, facades (2026-12-31)
 
 - **Interstate** (`src/hwLanes.js`, `src/chicago/gen_network.js`): a carriageway is always three lanes of the same width. Exits and entrances only add one auxiliary lane on the right, which leads into or comes out of the slip road. `throat` edges funnel the two carriageways into the street at each end; invisible `link` edges tie slip roads to the carriageway.

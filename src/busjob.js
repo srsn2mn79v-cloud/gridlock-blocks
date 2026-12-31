@@ -93,6 +93,6 @@ export function createBusJob({ transit, nodes = {}, scene, taxi, setBody, restor
     get active() { return state === 'run'; },
     update, end,
     nearDepot: (x, z) => inYard(x, z),
-    mapExtras() { if (state !== 'run') return null; const s = seq[k]; return { markers: [{ x: s.x, z: s.z, color: '#4aa3ff', label: 'B' }], route }; }
+    mapExtras() { if (state !== 'run') return null; const s = seq[k]; return { markers: [{ x: s.x, z: s.z, color: '#4aa3ff', label: 'B', k: 'busnext' }], route }; }
   };
 }
